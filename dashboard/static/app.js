@@ -16,8 +16,6 @@ const MAX_ROWS = 3;             // label rows per lane; events beyond them get a
 // Store.summary) as the status badge words it.
 const STATE_LABELS = { recording: "Recording", processing: "Processing", done: "Done", stalled: "Stalled",
                        offline: "Offline" };
-// Patient condition kinds that go on the injuries panel (mental status doesn't).
-const INJURY_KINDS = new Set(["complaint", "finding", "suspected_injury"]);
 
 const LANES = [
   { key: "condition", title: "Patient condition", color: "var(--lane-condition)" },
@@ -110,6 +108,13 @@ const VITAL_NAMES = {
   "mean arterial pressure": "MAP", "end-tidal carbon dioxide": "EtCO₂", "peak pressure": "Ppeak",
   "body temperature": "Temp", "saturation": "SpO₂", "peak airway pressure": "Ppeak",
   "glucose level": "BGL", "glucose": "BGL", "fraction of inspired oxygen": "FiO₂", "cuff pressure": "Cuff",
+  "map": "MAP", "gcs": "GCS",
+};
+// The full name of a vital sign, for its details, by its entity with spaces ("heart rate");
+// one not listed is its entity, capitalized.
+const VITAL_FULL_NAMES = {
+  "map": "Mean arterial pressure", "saturation": "Oxygen saturation", "end tidal co2": "End-tidal CO₂",
+  "temperature": "Body temperature", "gcs": "Glasgow Coma Scale", "glucose": "Blood glucose",
 };
 // The order of the latest vital signs panel; vitals not listed follow, in the order first read.
 const VITAL_ORDER = ["BP", "MAP", "HR", "SpO₂", "RR", "EtCO₂", "Temp", "GCS", "BGL", "Ppeak", "FiO₂"];
@@ -118,8 +123,8 @@ const VITAL_ORDER = ["BP", "MAP", "HR", "SpO₂", "RR", "EtCO₂", "Temp", "GCS"
 function vitalReadings(agg) {
   return asList(agg.vital_signs)
     .map((v) => {
-      const name = String(v.standard_name || v.entity || "").toLowerCase().trim();
-      return { t: v.time, name, short: VITAL_NAMES[name] || capitalize(v.entity || name), value: clean(v.value), v };
+      const name = String(v.entity || "").replace(/_/g, " ").toLowerCase().trim();
+      return { t: v.time, name, short: VITAL_NAMES[name] || capitalize(name), value: clean(v.value), v };
     })
     .filter((r) => isNum(r.t) && r.value)
     .sort((a, b) => a.t - b.t);
@@ -149,7 +154,7 @@ function latestVitals(agg) {
     .sort((a, b) => rank(a.short) - rank(b.short))
     .map((r) => ({
       kind: "Vital sign", t: r.t, label: r.short, value: r.value, title: `${r.short} ${r.value}`,
-      details: [["Vital", r.v.standard_name || r.v.entity || r.name]],
+      details: [["Vital", VITAL_FULL_NAMES[r.name] || capitalize(r.name)]],
       chart: { points: series.get(r.short) || [], unit: (String(r.value).match(/^[-\d./]+\s*(.*)$/) || [])[1] || "" },
     }));
 }
@@ -158,7 +163,7 @@ function buildModel(agg) {
   // Medical history isn't on the timeline: it has its own panel, grouped by kind.
   const history = asList(agg.medical_history).map((n) => ({
     kind: "Medical history", t: n.time, group: n.kind || "Other",
-    title: (n.quotes || []).filter(Boolean).join(" ") || n.note || "",
+    title: n.value || n.note || (n.quotes || []).filter(Boolean).join(" "),
     details: n.kind ? [["Kind", n.kind]] : [], quotes: n.quotes, times: n.times,
   }));
   const condition = asList(agg.patient_condition).map((c) => {
@@ -167,8 +172,8 @@ function buildModel(agg) {
     if (c.kind) details.push(["Kind", c.kind]);
     if (site) details.push(["Body site", site]);
     return {
-      kind: "Patient condition", entity: c.entity, t: c.time, title: capitalize(c.standard_name || c.entity || ""),
-      sub: [c.kind, site].filter(Boolean).join(" · "), where: [c.standard_name, site].filter(Boolean).join(", "),
+      kind: "Patient condition", entity: c.entity, t: c.time, title: capitalize(c.value || c.entity || ""),
+      sub: [c.kind, site].filter(Boolean).join(" · "), where: [c.value, site].filter(Boolean).join(", "),
       details, quotes: c.quotes, times: c.times,
     };
   });
@@ -191,22 +196,27 @@ function buildModel(agg) {
     if (rates.length) details.push(["Rates", rates.map((rc) => `${fmtTime(rc.time)} → ${rc.rate}${unit ? " " + unit : ""}`).join("\n")]);
     return {
       kind: "Medication", t: m.start_time, end: isNum(m.end_time) ? m.end_time : null, continuous, rates,
-      title: capitalize(m.entity || m.standard_name || ""), sub, details, quotes: m.quotes,
+      title: capitalize(m.entity || ""), sub, details, quotes: m.quotes,
     };
   });
 
+  // An intervention's entity is its category ("vascular_access"); value says what was done
+  // ("intraosseous, right tibia"), findings what it showed.
   const interventions = asList(agg.interventions).map((it) => {
-    const summary = clean(it.details) || "";
-    const category = clean(it.category) ? it.category.replace(/_/g, " ") : "";
-    const rows = summary ? [["Details", summary]] : [];
-    if (category) rows.unshift(["Category", category]);
+    const value = clean(it.value) || "";
+    const findings = clean(it.findings) || "";
+    const rows = [];
+    if (value) rows.push(["Details", value]);
+    if (findings) rows.push(["Findings", findings]);
     return {
-      kind: "Intervention", t: it.time, title: capitalize(String(it.entity || "").replace(/_/g, " ")), sub: summary || category,
-      details: rows, quotes: it.quotes, times: it.times,
+      kind: "Intervention", t: it.time, title: capitalize(String(it.entity || "").replace(/_/g, " ")),
+      sub: [value, findings].filter(Boolean).join(" · "), details: rows, quotes: it.quotes, times: it.times,
     };
   });
 
-  const injuries = condition.filter((c) => INJURY_KINDS.has(c.entity));
+  // The injuries panel: the conditions whose body site or name names a body part ("neck pain",
+  // "scalp laceration"), so the body map marks them; one that names none ("confusion") isn't on it.
+  const injuries = condition.filter((c) => injuryRegions(c.where).length > 0);
 
   return { lanes: { condition, medications: meds, interventions }, injuries, history, latestVitals: latestVitals(agg) };
 }
@@ -236,8 +246,10 @@ function renderHeader(agg, detail) {
                         weight ? "Weight: " + weight.value : null].filter(Boolean).join("\n");
 
   const moi = asList(agg && agg.mechanism_of_injury)[0];
-  $("mechanism-title").textContent = moi && moi.entity ? moi.entity : "No mechanism of injury yet";
-  $("mechanism-title").title = moi && moi.entity ? moi.entity : "";
+  // Its entity is the trauma type ("blunt"), its value the description.
+  const moiText = moi && moi.value ? `${capitalize(String(moi.entity || "").replace(/_/g, " "))}: ${moi.value}` : "";
+  $("mechanism-title").textContent = moiText || "No mechanism of injury yet";
+  $("mechanism-title").title = moiText;
 
   renderStatus(detail);
   renderDownload(detail);

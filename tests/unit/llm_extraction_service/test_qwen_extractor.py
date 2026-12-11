@@ -43,7 +43,7 @@ def segment(n: int, text: str = "patient has high blood pressure") -> dict:
     return {"segment_id": n, "start": n * 10.0, "end": n * 10.0 + len(words), "text": words}
 
 
-HISTORY = json.dumps({"extractions": [{"entity": "patient_history", "quotes": ["high blood pressure"]}]})
+HISTORY = json.dumps({"extractions": [{"entity": "patient_history", "value": "hypertension", "quotes": ["high blood pressure"]}]})
 
 
 def test_predict_returns_every_category_for_the_segment(extractor: QwenExtractor) -> None:

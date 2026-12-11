@@ -22,8 +22,7 @@ CATEGORIES = ("medications", "interventions", "vital_signs", "mechanism_of_injur
               "demographics", "medical_history", "patient_condition")
 HISTORY_KINDS: dict[str | None, str] = {"family_history": "Family history", "patient_history": "Patient history",
                  "comorbidity": "Comorbidity"}
-CONDITION_KINDS: dict[str | None, str] = {"complaint": "Complaint", "mental_status": "Mental status", "finding": "Finding",
-                   "suspected_injury": "Suspected injury"}
+CONDITION_KINDS: dict[str | None, str] = {"symptom": "Symptom"}
 
 
 def _quotes(item: dict) -> tuple[list[str], list[float]]:
@@ -93,7 +92,7 @@ def _medications(administrations: Any, now: float | None) -> list[dict]:
         stopped = next((e.get("time") for e in events if e.get("action") == "stopped"), None)
         end = stopped if stopped is not None else (now if infusion and a.get("status") == "running" else None)
         meds.append({
-            "id": a.get("id"), "entity": a.get("entity"), "standard_name": a.get("standard_name"),
+            "id": a.get("id"), "entity": a.get("entity"),
             "type": "continuous" if infusion else "single", "status": a.get("status"),
             "dose": _number(a["dose"]) if a.get("dose") is not None else "", "dose_unit": a.get("dose_unit") or "",
             "route": a.get("route") or "", "rate_unit": a.get("rate_unit") or "",
@@ -128,7 +127,8 @@ def build(extractions: Any) -> dict | None:
 
     mechanism = _items(raw["mechanism_of_injury"])[-1:]  # the latest description is the fullest
 
-    history = [{**h, "note": (h["quotes"] or [""])[0], "kind": HISTORY_KINDS.get(h.get("entity"), h.get("entity"))}
+    history = [{**h, "note": h.get("value") or (h["quotes"] or [""])[0],
+                "kind": HISTORY_KINDS.get(h.get("entity"), h.get("entity"))}
                for h in _items(raw["medical_history"])]
 
     condition = [{**c, "kind": CONDITION_KINDS.get(c.get("entity"), c.get("entity"))}

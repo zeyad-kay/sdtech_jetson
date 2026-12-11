@@ -185,10 +185,8 @@ class QwenExtractor(LLMModel):
     # Categories checked against their dataclass in schema.py.
     VALIDATED = set(schema.CATEGORIES)
     # Fields the code adds after the model replies; left out of the earlier records the model is
-    # fed, so they look like what it reports. standard_name is too, except for medications and
-    # patient_condition, where the model reports it (elsewhere schema.py fills it in).
+    # fed, so they look like what it reports.
     STATE_OMIT = ("time", "times", "atc", "icd10pcs", "rxnorm")
-    REPORTS_STANDARD_NAME = {"medications", "patient_condition"}
 
     def __init__(
         self,
@@ -204,8 +202,7 @@ class QwenExtractor(LLMModel):
         """prompt_path is a directory with exactly one prompt per category,
         <category>.txt; a file named after no category, or a category with no
         file, is an error. link attaches ATC (and with rxnav, RxNorm via the
-        network) codes to medications and ICD-10-PCS codes to interventions,
-        using the embedding index in index_dir; the dashboard names
+        network) codes to medications, using the embedding index in index_dir; the dashboard names
         medications by their ATC concept when linked.
         """
         super().__init__(model_id, prompt_path, max_new_tokens, dtype)
@@ -261,14 +258,12 @@ class QwenExtractor(LLMModel):
         {<category>_entities}      the entities, comma-separated (e.g. {vital_signs_entities})
         {<category>_entity_list}   one "- <entity>: <description>" line each, from the
                                    category's entities in _shared.yaml, which must be exactly
-                                   the schema's (a mismatch is an error)
+                                   the schema's (a mismatch is an error); for interventions,
+                                   whose entities are its categories, the not_an_intervention
+                                   line follows, from interventions.not_an_intervention
 
-        and, from intervention_categories in _shared.yaml, which must be exactly
-        schema.Intervention.CATEGORIES:
-
-        {intervention_list}        one "- <category>: <definition>" line each, then the
-                                   not_an_intervention category (its definition in _shared.yaml)
-        {intervention_categories}  the categories, comma-separated, underscores shown as spaces
+        {intervention_categories}  the intervention categories, comma-separated, underscores
+                                   shown as spaces
 
         and, from medication_routes in _shared.yaml, which must be exactly the routes of
         schema.Medication.ROUTES:
@@ -276,18 +271,7 @@ class QwenExtractor(LLMModel):
         {medication_route_list}    one "- <route>: <description>" line each
         """
         fragments = {}
-        categories = shared.get("intervention_categories") or {}
-        if set(categories) != set(schema.Intervention.CATEGORIES):
-            raise ValueError("_shared.yaml intervention_categories must be exactly schema.Intervention.CATEGORIES: "
-                             f"missing {sorted(set(schema.Intervention.CATEGORIES) - set(categories))}, "
-                             f"unknown {sorted(set(categories) - set(schema.Intervention.CATEGORIES))}")
-        order = schema.Intervention.CATEGORIES
-        not_one = shared.get(schema.Intervention.NOT_AN_INTERVENTION)
-        if not not_one:
-            raise ValueError(f"_shared.yaml has no {schema.Intervention.NOT_AN_INTERVENTION} definition")
-        fragments["intervention_list"] = "\n".join(
-            [f"- {c}: {categories[c]}" for c in order] + [f"- {schema.Intervention.NOT_AN_INTERVENTION}: {not_one}"])
-        fragments["intervention_categories"] = ", ".join(c.replace("_", " ") for c in order)
+        fragments["intervention_categories"] = ", ".join(c.replace("_", " ") for c in schema.Intervention.ENTITIES)
         routes = shared.get("medication_routes") or {}
         if set(routes) != set(schema.Medication.ROUTES):
             raise ValueError("_shared.yaml medication_routes must be exactly schema.Medication.ROUTES: "
@@ -304,6 +288,11 @@ class QwenExtractor(LLMModel):
                                  f"missing {sorted(set(entities) - set(described))}, "
                                  f"unknown {sorted(set(described) - set(entities))}")
             fragments[f"{c}_entity_list"] = "\n".join(f"- {e}: {described[e]}" for e in entities)
+        not_one = (shared.get("interventions") or {}).get(schema.Intervention.NOT_AN_INTERVENTION)
+        if "interventions_entity_list" not in fragments or not not_one:
+            raise ValueError("_shared.yaml interventions must have its entities (the categories) and a "
+                             f"{schema.Intervention.NOT_AN_INTERVENTION} definition")
+        fragments["interventions_entity_list"] += f"\n- {schema.Intervention.NOT_AN_INTERVENTION}: {not_one}"
         return fragments
 
     JSON_REPAIRS = 4  # stray closing brackets _parse_model_output drops from one reply
@@ -473,17 +462,17 @@ class QwenExtractor(LLMModel):
                      segment_id, category, self._quiet[category])
 
     def _resolve_medications(self, items: list[dict], records: list[dict], segment_id: Any) -> list[dict]:
-        """Gives each new administration its id ("<standard name>-<n>", n counting that medication's
+        """Gives each new administration its id ("<entity>-<n>", n counting that medication's
         administrations from 1), and keeps an update only when its ref names an administration
         already extracted, an infusion for rate_changed and stopped; others are dropped and logged."""
         admins = {a["id"]: a for a in schema.merge_medications(records)}
         counts: dict[str, int] = {}
         for a in admins.values():
-            counts[a["standard_name"].lower()] = counts.get(a["standard_name"].lower(), 0) + 1
+            counts[a["entity"].lower()] = counts.get(a["entity"].lower(), 0) + 1
         kept: list[dict] = []
         for it in items:
             if it["action"] in schema.Medication.ACTIONS:
-                name = it["standard_name"].lower()
+                name = it["entity"].lower()
                 counts[name] = counts.get(name, 0) + 1
                 kept.append({"id": f"{re.sub(r'[^a-z0-9]+', '-', name).strip('-')}-{counts[name]}", **it})
                 continue
@@ -524,14 +513,13 @@ class QwenExtractor(LLMModel):
         Both go in the user message, so the system prompt stays the same for every call.
         """
         def strip(it: dict) -> dict:
-            omit = self.STATE_OMIT + (() if category in self.REPORTS_STANDARD_NAME else ("standard_name",))
-            out = {k: v for k, v in it.items() if k not in omit}
+            out = {k: v for k, v in it.items() if k not in self.STATE_OMIT}
             if isinstance(out.get("quotes"), list):
                 out["quotes"] = [q.get("text") if isinstance(q, dict) else q for q in out["quotes"]]
             return out
 
         if category == "medications":
-            keep = ("id", "type", "entity", "standard_name", *schema.MedicationUpdate.DETAILS, "status")
+            keep = ("id", "type", "entity", *schema.MedicationUpdate.DETAILS, "status")
             earlier = [{k: a[k] for k in keep if a.get(k) is not None} for a in schema.merge_medications(records)]
         else:
             earlier = [{"segment": r.get("segment"),
@@ -541,11 +529,11 @@ class QwenExtractor(LLMModel):
                 f"TRANSCRIPT OF THE NEW SEGMENT:\n{transcript}")
 
     def _link(self, category: str, items: list[dict]) -> None:
-        """Attach codes to new medication (ATC, and RxNorm with rxnav) and intervention
-        (ICD-10-PCS) items, keyed on the entity name (cached per name)."""
-        system = {"medications": "atc", "interventions": "icd10pcs"}.get(category)
-        if system is None:
+        """Attach codes to new medication items (ATC, and RxNorm with rxnav), keyed on the entity
+        name (cached per name). Interventions aren't linked: their entity is only a category."""
+        if category != "medications":
             return
+        system = "atc"
         linker = self._linker
         assert linker is not None  # called only with link
 
@@ -558,9 +546,9 @@ class QwenExtractor(LLMModel):
         for item in items:
             if not isinstance(item, dict):
                 continue
-            name = item.get("standard_name") or item.get("entity")  # "ketamine" links better than "ket"
+            name = item.get("entity")  # a medication's generic name: "ketamine" links better than "ket"
             if not name:
                 continue  # a medication update: its administration has the codes
             item[system] = cached(name, system, lambda n: linker.link(n, system))
-            if category == "medications" and self._rxnav is not None:
+            if self._rxnav is not None:
                 item["rxnorm"] = cached(name, "rxnorm", self._rxnav)

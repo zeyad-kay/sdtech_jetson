@@ -8,7 +8,7 @@ converting what it can ("111" -> 111, "M" -> "male") and raising ValidationError
 otherwise. Demographics is one record with a field per demographic, and is
 complete once every field is known. Medical history items all have the same
 fields, so they share one class, MedicalHistory, as the patient's current condition
-(complaints, mental status, findings, suspected injuries) shares PatientCondition and the
+(its injuries and symptoms, all one kind) shares PatientCondition and the
 mechanism of injury has MechanismOfInjury.
 
 The module does two jobs for the extraction service:
@@ -18,12 +18,13 @@ The module does two jobs for the extraction service:
   2. is_complete(category, state) tells when demographics or mechanism_of_injury
      is done, so its extraction call can be skipped for the rest of the session.
 
-The JSON is as in the templates: {"entity", "standard_name", <fields>, "quotes"},
+The JSON is as in the templates: {"entity", <fields>, "quotes"},
 each quote a {"text", "time"} object, and every quote has its time. The model only
 returns quote text (a quote may be a plain string), so parse() and validate() take
 time_of(text), which gives a quote's time, or None when it can't be found in the
-transcript. Such a quote is dropped and reported, and an item left with no quote is
-invalid.
+transcript. Every quote of the reply is looked up that way, and a time the model gives
+with one is ignored, so a quote's time is always when its words were said. A quote not
+found is dropped and reported, and an item left with no quote is invalid.
 
     state, errors = validate("vital_signs", reply["vital_signs"], time_of)
     if is_complete("demographics", state["demographics"]): ...skip the call
@@ -200,10 +201,6 @@ def _check_range(obj: Any, name: str, low: Optional[Number] = None, high: Option
         raise ValidationError(f"{getattr(obj, 'ENTITY', name)} {name} must be {bounds}, got {v!r}")
 
 
-def _default_name(obj: Any) -> None:
-    obj.standard_name = obj.standard_name or obj.STANDARD_NAME
-
-
 # --- quotes ------------------------------------------------------------------------------
 
 @dataclass
@@ -222,20 +219,24 @@ class Quote:
 
     @classmethod
     def from_dict(cls, d: Union[str, dict], time_of: Optional[TimeOf] = None) -> "Quote":
-        """A quote from {"text", "time"}, or from its text alone (a string, or no "time"),
-        timed by time_of. Raises QuoteNotFound when time_of can't find it, and
-        ValidationError when there is no time_of to ask."""
+        """A quote from its text (a string, or {"text"}) or from {"text", "time"}.
+
+        With time_of (checking the model's reply), the text is looked up in the transcript and
+        its time is the one time_of gives, whatever time came with it: QuoteNotFound when it
+        isn't there. Without time_of (a record already saved), the time that came with it is
+        kept: ValidationError when there is none."""
         if isinstance(d, str):
             d = {"text": d}
         d = _dict(d)
-        text, t = _text(d, "text"), d.get("time")
-        if t is None:
-            if time_of is None:
-                raise ValidationError(f"quote {text!r} has no time")
+        text = _text(d, "text")
+        if time_of is not None:
             t = time_of(text)
             if t is None:
                 raise QuoteNotFound(f"quote not found in the transcript: {text!r}")
-        return cls(text=text, time=t)
+            return cls(text=text, time=t)
+        if d.get("time") is None:
+            raise ValidationError(f"quote {text!r} has no time")
+        return cls(text=text, time=d["time"])
 
 
 # --- vital signs: one class per vital sign -------------------------------------------------
@@ -244,16 +245,13 @@ class Quote:
 @dataclass(kw_only=True)
 class BloodPressure:
     ENTITY: ClassVar[str] = "blood_pressure"
-    STANDARD_NAME: ClassVar[str] = "blood pressure"
 
-    standard_name: Optional[str] = None
     systolic: Number
     diastolic: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "diastolic", 1)
         if self.systolic <= self.diastolic:
@@ -270,15 +268,12 @@ class BloodPressure:
 @dataclass(kw_only=True)
 class MeanArterialPressure:
     ENTITY: ClassVar[str] = "map"
-    STANDARD_NAME: ClassVar[str] = "mean arterial pressure"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 1)
 
@@ -293,15 +288,12 @@ class MeanArterialPressure:
 @dataclass(kw_only=True)
 class HeartRate:
     ENTITY: ClassVar[str] = "heart_rate"
-    STANDARD_NAME: ClassVar[str] = "heart rate"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0)
 
@@ -316,15 +308,12 @@ class HeartRate:
 @dataclass(kw_only=True)
 class Saturation:
     ENTITY: ClassVar[str] = "saturation"
-    STANDARD_NAME: ClassVar[str] = "oxygen saturation"
 
-    standard_name: Optional[str] = None
     value: Number  # percent
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0, 100)
 
@@ -339,15 +328,12 @@ class Saturation:
 @dataclass(kw_only=True)
 class RespiratoryRate:
     ENTITY: ClassVar[str] = "respiratory_rate"
-    STANDARD_NAME: ClassVar[str] = "respiratory rate"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0)
 
@@ -362,15 +348,12 @@ class RespiratoryRate:
 @dataclass(kw_only=True)
 class EndTidalCO2:
     ENTITY: ClassVar[str] = "end_tidal_co2"
-    STANDARD_NAME: ClassVar[str] = "end-tidal carbon dioxide"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0)
 
@@ -385,15 +368,12 @@ class EndTidalCO2:
 @dataclass(kw_only=True)
 class PeakPressure:
     ENTITY: ClassVar[str] = "peak_pressure"
-    STANDARD_NAME: ClassVar[str] = "peak pressure"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0)
 
@@ -408,15 +388,12 @@ class PeakPressure:
 @dataclass(kw_only=True)
 class Temperature:
     ENTITY: ClassVar[str] = "temperature"
-    STANDARD_NAME: ClassVar[str] = "body temperature"
 
-    standard_name: Optional[str] = None
     value: Number  # °C or °F, as stated
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 1)
 
@@ -434,9 +411,7 @@ class GCS:
     stated; when all three are, they add up to the total."""
 
     ENTITY: ClassVar[str] = "gcs"
-    STANDARD_NAME: ClassVar[str] = "Glasgow Coma Scale"
 
-    standard_name: Optional[str] = None
     value: int
     eye: Optional[int] = None
     verbal: Optional[int] = None
@@ -444,7 +419,6 @@ class GCS:
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 3, 15, whole=True)
         _check_range(self, "eye", 1, 4, whole=True)
@@ -465,15 +439,12 @@ class GCS:
 @dataclass(kw_only=True)
 class Glucose:
     ENTITY: ClassVar[str] = "glucose"
-    STANDARD_NAME: ClassVar[str] = "blood glucose"
 
-    standard_name: Optional[str] = None
     value: Number  # mmol/L or mg/dL, as stated
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0)
 
@@ -495,15 +466,12 @@ VITAL_SIGNS: dict[str, type] = {cls.ENTITY: cls for cls in get_args(VitalSign)}
 @dataclass(kw_only=True)
 class Age:
     ENTITY: ClassVar[str] = "age"
-    STANDARD_NAME: ClassVar[str] = "age"
 
-    standard_name: Optional[str] = None
     value: Number  # years, unless unit says otherwise
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0, 130)
 
@@ -518,16 +486,13 @@ class Age:
 @dataclass(kw_only=True)
 class Sex:
     ENTITY: ClassVar[str] = "sex"
-    STANDARD_NAME: ClassVar[str] = "sex"
     SEXES: ClassVar[dict[str, str]] = {"male": "male", "m": "male", "man": "male",
                                        "female": "female", "f": "female", "woman": "female"}
 
-    standard_name: Optional[str] = None
     value: str  # "male" or "female"
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         sex = self.SEXES.get(str(self.value).strip().lower())
         if sex is None:
@@ -545,15 +510,12 @@ class Sex:
 @dataclass(kw_only=True)
 class Weight:
     ENTITY: ClassVar[str] = "weight"
-    STANDARD_NAME: ClassVar[str] = "weight"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0.1)
 
@@ -568,15 +530,12 @@ class Weight:
 @dataclass(kw_only=True)
 class Height:
     ENTITY: ClassVar[str] = "height"
-    STANDARD_NAME: ClassVar[str] = "height"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0.1)
 
@@ -635,20 +594,20 @@ DEMOGRAPHICS: dict[str, type] = {cls.ENTITY: cls for cls in (Age, Sex, Weight, H
 
 @dataclass(kw_only=True)
 class MedicalHistory:
-    """The patient's own history, their family's; the content is in its quotes.
-    The three have the same fields, so they share this class."""
+    """The patient's own history, or their family's (entity), and a summary of what is stated
+    about it (value, e.g. "allergic to penicillin", "father: heart attack at 50"). The two
+    kinds have the same fields, so they share this class."""
 
     ENTITIES: ClassVar[tuple[str, ...]] = ("family_history", "patient_history")
 
     entity: str
-    standard_name: Optional[str] = None
+    value: str
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
         self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
         if self.entity not in self.ENTITIES:
             raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
-        self.standard_name = self.standard_name or self.entity.replace("_", " ")
         _check_quotes(self)
 
     @classmethod
@@ -661,23 +620,23 @@ class MedicalHistory:
 
 @dataclass(kw_only=True)
 class PatientCondition:
-    """The patient's current condition, one item each: a complaint they report, their mental
-    status, an abnormal finding of the crew's assessment, or an injury the crew suspects. Its
-    standard_name is the condition in clinical terms ("jaw pain"), and body_site where it is,
-    when stated. The ENTITIES must match patient_condition.entities in prompts/_shared.yaml."""
+    """The patient's current condition, one item each, all of one kind (entity, "symptom"): an
+    injury seen, reported or suspected, or anything else abnormal the patient reports or the
+    crew observes, mental status included; where it is (body_site, when stated), and a description of it (value: the
+    condition in clinical terms and what is stated about it, e.g. "knee pain, 7 out of 10, worse
+    on standing"). The ENTITIES must match patient_condition.entities in prompts/_shared.yaml."""
 
-    ENTITIES: ClassVar[tuple[str, ...]] = ("complaint", "mental_status", "finding", "suspected_injury")
+    ENTITIES: ClassVar[tuple[str, ...]] = ("symptom",)
 
     entity: str
-    standard_name: Optional[str] = None
     body_site: Optional[str] = None
+    value: str
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
         self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
         if self.entity not in self.ENTITIES:
             raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
-        self.standard_name = self.standard_name or self.entity.replace("_", " ")
         _check_quotes(self)
 
     @classmethod
@@ -690,14 +649,20 @@ class PatientCondition:
 
 @dataclass(kw_only=True)
 class MechanismOfInjury:
-    """How the injury happened, as one description."""
+    """How the injury happened: its trauma type (entity, one of ENTITIES) and a description of
+    it (value, e.g. "fall from a ladder of about 3 m, landed on his back"). The ENTITIES must
+    match mechanism_of_injury.entities in prompts/_shared.yaml."""
+
+    ENTITIES: ClassVar[tuple[str, ...]] = ("blunt", "penetrating", "thermal", "blast")
 
     entity: str
+    value: str
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        if not self.entity.strip():
-            raise ValidationError("'entity' is missing")
+        self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
+        if self.entity not in self.ENTITIES:
+            raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
         _check_quotes(self)
 
     @classmethod
@@ -710,40 +675,32 @@ class MechanismOfInjury:
 
 # --- interventions ----------------------------------------------------------------------------
 
-def _category_name(category: Any) -> str:
-    """An intervention category as the schema spells it ("Blood product" is blood_product)."""
-    return re.sub(r"[\s-]+", "_", str(category or "").strip().lower())
-
-
 @dataclass(kw_only=True)
 class Intervention:
-    """A procedure performed on the patient: what was done (entity, e.g. "endotracheal
-    intubation"), which of the CATEGORIES it is, and its details when stated (size, site,
-    settings). The categories must match intervention_categories in prompts/_shared.yaml."""
+    """A procedure performed on the patient: its category (entity, one of ENTITIES), what was
+    done and how (value: the procedure or device, then its settings, size or site, e.g.
+    "intraosseous, right tibia"), and what it showed (findings: an ECG's or a scan's results,
+    whether a procedure worked, e.g. "sinus tachycardia"), each when stated. The ENTITIES
+    must match interventions.entities in prompts/_shared.yaml."""
 
-    CATEGORIES: ClassVar[tuple[str, ...]] = (
+    ENTITIES: ClassVar[tuple[str, ...]] = (
         "advanced_airway", "mechanical_ventilation", "oxygen_therapy", "chest_decompression",
         "ultrasound", "cardiac_monitoring", "electrical_therapy", "vascular_access",
         "spinal_motion_restriction", "blood_product", "cardiac_arrest_care",
     )
-    # The category the model gives an item that is not an intervention after all (a drug, a
-    # vital sign reading); not one of CATEGORIES, so parse() discards it, without an error.
+    # The entity the model gives an item that is not an intervention after all (a drug, a
+    # vital sign reading); not one of ENTITIES, so parse() discards it, without an error.
     NOT_AN_INTERVENTION: ClassVar[str] = "not_an_intervention"
 
     entity: str
-    category: str
-    details: Optional[str] = None
+    value: Optional[str] = None
+    findings: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        if not self.entity.strip():
-            raise ValidationError("'entity' is missing")
-        # The model often writes the name as an identifier, usually its category's
-        # ("mechanical_ventilation"); store it as words.
-        self.entity = re.sub(r"\s+", " ", self.entity.replace("_", " ")).strip()
-        self.category = _category_name(self.category)
-        if self.category not in self.CATEGORIES:
-            raise ValidationError(f"category {self.category!r} is not one of {', '.join(self.CATEGORIES)}")
+        self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
+        if self.entity not in self.ENTITIES:
+            raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
         _check_quotes(self)
 
     @classmethod
@@ -785,17 +742,16 @@ def _check_route(obj: Any) -> None:
 
 @dataclass(kw_only=True)
 class Medication:
-    """A new administration: a bolus "given" or an infusion "started", as named in the transcript
-    (entity, "ket"), its generic name (standard_name, "ketamine"), and its dose, rate and route
-    when stated. type follows from the action. A bolus has no rate. The routes must match
-    medication_routes in prompts/_shared.yaml."""
+    """A new administration: a bolus "given" or an infusion "started", the medication by its
+    generic name (entity, "ketamine" for "ket"), and its dose, rate and route when stated. type
+    follows from the action. A bolus has no rate. The routes must match medication_routes in
+    prompts/_shared.yaml."""
 
     ACTIONS: ClassVar[dict[str, str]] = {"given": "bolus", "started": "infusion"}
     ROUTES: ClassVar[dict[str, tuple[str, ...]]] = ROUTES
 
     action: str
     entity: str
-    standard_name: str
     type: Optional[str] = None  # set from the action
     dose: Optional[Number] = None
     dose_unit: Optional[str] = None
@@ -809,9 +765,8 @@ class Medication:
         if self.action not in self.ACTIONS:
             raise ValidationError(f"action {self.action!r} is not one of {', '.join(self.ACTIONS)}")
         self.type = self.ACTIONS[self.action]
-        for name in ("entity", "standard_name"):
-            if not getattr(self, name).strip():
-                raise ValidationError(f"{name!r} is missing")
+        if not self.entity.strip():
+            raise ValidationError("'entity' is missing")
         _check_range(self, "dose", 0)
         _check_range(self, "rate", 0)
         if self.type == "bolus" and self.rate is not None:
@@ -885,8 +840,8 @@ def merge_medications(records: list[dict]) -> list[dict]:
     """Each administration's current state, from the medications log (records of actions, each new
     administration with its "id"), in the order they were given or started:
 
-        {"id", "type", "entity", "standard_name", "dose", "dose_unit", "rate", "rate_unit",
-         "route", "status" ("given", "running" or "stopped"), "codes": {...},
+        {"id", "type", "entity", "dose", "dose_unit", "rate", "rate_unit", "route",
+         "status" ("given", "running" or "stopped"), "codes": {...},
          "events": [{"segment", "action", "time", <what it set>}], "quotes": [...]}
 
     Fields never stated are None. An update to an id that doesn't exist is skipped.
@@ -902,8 +857,7 @@ def merge_medications(records: list[dict]) -> list[dict]:
             admin: Optional[dict[str, Any]]
             if action in Medication.ACTIONS:
                 admin = {"id": it.get("id"), "type": Medication.ACTIONS[action],
-                         "entity": it.get("entity"), "standard_name": it.get("standard_name"),
-                         **{f: it.get(f) for f in MedicationUpdate.DETAILS},
+                         "entity": it.get("entity"), **{f: it.get(f) for f in MedicationUpdate.DETAILS},
                          "status": "given" if action == "given" else "running",
                          "codes": {k: it[k] for k in ("atc", "rxnorm") if k in it},
                          "events": [], "quotes": []}
@@ -928,8 +882,10 @@ ENTITIES: dict[str, tuple[str, ...]] = {
     "vital_signs": tuple(VITAL_SIGNS),
     "medical_history": MedicalHistory.ENTITIES,
     "patient_condition": PatientCondition.ENTITIES,
+    "interventions": Intervention.ENTITIES,
+    "mechanism_of_injury": MechanismOfInjury.ENTITIES,
 }
-CATEGORIES = (*ENTITIES, "mechanism_of_injury", "interventions", "medications")
+CATEGORIES = (*ENTITIES, "medications")
 
 
 def _parse_item(classes: dict[str, Any], d: Any, time_of: Optional[TimeOf] = None) -> Any:
@@ -972,7 +928,7 @@ def _parse(category: str, reply: Any, time_of: Optional[TimeOf]) -> tuple[Any, l
             elif category == "mechanism_of_injury":
                 items.append(MechanismOfInjury.from_dict(d, time_of))
             elif category == "interventions":
-                if isinstance(d, dict) and _category_name(d.get("category")) == Intervention.NOT_AN_INTERVENTION:
+                if isinstance(d, dict) and _entity_name(d) == Intervention.NOT_AN_INTERVENTION:
                     continue  # the model's own "this isn't an intervention": discarded, not an error
                 items.append(Intervention.from_dict(d, time_of))
             elif category == "medications":

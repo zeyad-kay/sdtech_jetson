@@ -5,15 +5,25 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-systemctl isolate multi-user.target
-nvidia-smi -pm 1
-nvidia-smi -mig 1
+# Turning MIG mode on needs the GPU free of the desktop, so only do it when it's still off.
+if [ "$(nvidia-smi --query-gpu=mig.mode.current --format=csv,noheader)" = "Disabled" ]; then
+    echo "in"
+    systemctl isolate multi-user.target
+    nvidia-smi -pm 1
+    nvidia-smi -mig 1
+fi
+
+echo "out"
 
 # Only when there are none yet, so running the script again doesn't add more.
 if ! nvidia-smi -L | grep -q 'MIG '; then
+    echo "in2"
     nvidia-smi mig -cgi 83 -C   # 2g
     nvidia-smi mig -cgi 78 -C   # 1g
+    #systemctl start gdm3
 fi
+
+echo "out2"
 
 MIG_2G=$(nvidia-smi -L | grep -oP 'MIG 2g\.\S+.*UUID: \KMIG-[0-9a-f-]+')
 MIG_1G=$(nvidia-smi -L | grep -oP 'MIG 1g\.\S+.*UUID: \KMIG-[0-9a-f-]+')

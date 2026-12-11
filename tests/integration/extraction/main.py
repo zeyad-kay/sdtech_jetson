@@ -33,8 +33,7 @@ often quotes the whole sentence where the model quotes the phrase; a shorter quo
 estimated from their times and lengths, overlap: the same words said at another moment are
 another mention), or, where either has no quotes, when the kind is the same. Per category,
 the score counts the ground-truth items paired (recall), the extracted items paired
-(precision), and how often a pair agrees on the kind (KIND_FIELDS: the entity, a medication's standard name, an
-intervention's category) and on the value (vital signs, demographics: their numbers,
+(precision), and how often a pair agrees on the kind (the entity) and on the value (vital signs, demographics: their numbers,
 or for sex its words; medications: the dose, each administration's merged state, with
 the quotes of all its actions). Empty items are ignored. Unparseable replies
 and the service's validation errors (invalid items and quotes not found in the
@@ -94,9 +93,6 @@ QUOTE_CONTAINED_WORDS = 4
 # of vitals).
 QUOTE_SECONDS_PER_WORD = 0.7
 QUOTE_TIME_SLACK = 5.0
-# The field naming each category's kind of item, compared for matched items and preferred when
-# matching: the entity, except where it is free text and another field is the fixed one.
-KIND_FIELDS = {"medications": "standard_name", "interventions": "category"}
 # The field holding each category's value, compared for matched items (None: no single value).
 VALUE_FIELDS = {"medications": ("dose", "dose_unit"), "vital_signs": ("value",), "demographics": ("value",)}
 
@@ -229,8 +225,8 @@ def quote_match(a: dict, b: dict, category: str = "") -> tuple[float, float] | N
 
 
 def name(item: dict, category: str = "") -> frozenset[str]:
-    """The words naming an item's kind (KIND_FIELDS, else its entity)."""
-    return words(item.get(KIND_FIELDS.get(category, "entity")))
+    """The words naming an item's kind: its entity, in every category."""
+    return words(item.get("entity"))
 
 
 def has_quotes(item: dict) -> bool:
@@ -238,7 +234,7 @@ def has_quotes(item: dict) -> bool:
 
 
 def scorable(item: dict, category: str = "") -> bool:
-    """False for empty items, e.g. a mechanism_of_injury of {"entity": "", "quotes": []}."""
+    """False for empty items, e.g. a mechanism_of_injury of {"entity": "", "value": "", "quotes": []}."""
     return bool(name(item, category) or has_quotes(item))
 
 
@@ -318,8 +314,8 @@ def score(extractions: dict, truth_dir: Path) -> dict | None:
                  f" {fmt(m['kind_agreement']):>5} {fmt(m['value_agreement']):>6}")
     log.info("  (items are paired one to one by quotes saying the same at about the same time; found: truth items"
              " paired; extr: extracted items; suppd: extracted items paired (= found); prec: suppd / extr, recall:"
-             " found / truth; kind, value: share of pairs that agree on the kind (entity; medications: standard name;"
-             " interventions: category), and on the value)")
+             " found / truth; kind, value: share of pairs that agree on the kind (entity)"
+             " and on the value)")
     return result
 
 

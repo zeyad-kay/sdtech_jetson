@@ -518,7 +518,7 @@ page loads nothing from the internet but the dashboard.
   The button is enabled once the session has ended and at least one has been uploaded from
   the device; until then it is disabled, and its tooltip says why. Uploads are written to a
   `.part` file and renamed when complete, so the zip never holds a half-uploaded file.
-- **Injuries:** the complaints, findings and suspected injuries of `patient_condition`. A
+- **Injuries:** the items of `patient_condition` that name a body part. A
   front and back body map marks each where its name or body site names a body part (*left
   side of the neck*, *jaw*, *chest*…). The locations are numbered: a badge on the map and a
   chip (number and name) per location, and the list below gives every injury with the
@@ -539,7 +539,7 @@ page loads nothing from the internet but the dashboard.
   focus one for a chart of all its readings over time (systolic and diastolic for BP). Vital
   signs aren't on the timeline.
 - **Patient timeline:** three lanes on one time axis. *Patient condition* is the patient's
-  condition (complaints, mental status, findings, suspected injuries), *Medications* the
+  condition (its injuries and symptoms), *Medications* the
   medication administrations (a bolus is an event, an infusion a bar from start to stop, with
   a dot at each rate change), *Interventions* the interventions. Times are elapsed from the
   start of the recording. Hover or focus an event for its details, every time it was
@@ -731,22 +731,6 @@ often gives several items. An item without quotes pairs with one with the same e
 Recall is the share of ground-truth items paired, precision the share of extracted items
 paired. For each category it also prints how often a pair agrees on the entity and on the
 value (vital signs, demographics) or dose (medications).
-
-### Replaying extraction prompts
-
-`tests/integration/extraction/replay.py` tries a prompt change in minutes instead of a whole
-`llm_extraction_test` run. It feeds the test transcript through the extraction model the way
-the service does, but only for the categories named and without terminology linking, then
-writes the records, every raw model reply (`replies.jsonl`) and the score against the ground
-truth to `--out`. It runs on the GPU, in the service's image:
-
-```bash
-docker compose run --rm --no-deps -v ./tests:/tests --entrypoint python3 \
-    llm_extraction_service /tests/integration/extraction/replay.py interventions \
-    --out /tests/integration/extraction/replays/<name>
-```
-
-`--segments 1-30` replays only part of the transcript.
 
 ### What they don't cover
 
