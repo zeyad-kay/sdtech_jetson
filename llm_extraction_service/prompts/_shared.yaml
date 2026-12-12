@@ -94,10 +94,11 @@ interventions:
   # discards items given it. Listed last in {interventions_entity_list}.
   not_an_intervention: a medication, an infusion or a change to one, a vital sign reading, the patient's condition, a handover or summary, or anything else that is not one of the procedures above; these items are discarded
 
+# 4a. Medications — the medications extractor; the entities are the medications
+#     llm_extraction_service/schema.py's Medication.ENTITIES accepts (lowercase)
 medications:
   entities:
     atropine: a medication
-    atrovent: a medication
     calcium_chloride: a medication
     calcium_gluconate: a medication
     cefazolin: a medication
@@ -106,13 +107,12 @@ medications:
     dimenhydrinate: a medication
     ephedrine: a medication
     epinephrine: a medication
-    Fentanyl: a medication
+    fentanyl: a medication, sometimes referred to by "fent"
     hydromorphone: a medication
     hypertonic_saline: a medication
     ipratropium_bromide: a medication
-    ketamine: a medication
-    levetiracetam: a medication
-    keppra: a medication
+    ketamine: a medication, sometimes referred to by "ket"
+    levetiracetam: a medication, sometimes referred to by "keppa"
     lidocaine: a medication
     lorazepam: a medication
     magnesium_sulfate: a medication
@@ -129,17 +129,12 @@ medications:
     propofol: a medication
     propranolol: a medication
     ringers_lactate_solution: a medication
-    rocuronium: a medication
+    rocuronium: a medication, sometimes referred to by "roc"
     salbutamol: a medication
     sodium_bicarbonate: a medication
-    sodium_chloride: a medication
     succinyl_choline: a medication
-    tranexamic_acid: a medication
-    TXA: a medication
+    tranexamic_acid: a medication, sometimes referred to by "txa"
     vasopressin: a medication
-    ventolin: a medication
-
-
 
 # 5. Instructions — shared by every extractor
 instructions:

@@ -11,6 +11,9 @@ Most segments have no medication action: return {"extractions": []} for them.
 
 A medication is {medications_def}. Oxygen, blood products and the procedures of these intervention categories are not medications: {intervention_categories}.
 
+Its entity is one of these medications; a medication not in this list is not reported:
+{medications_entity_list}
+
 Each bolus given and each infusion started is an administration. You report actions on administrations:
 - "given": a new bolus, a dose given at once
 - "started": a new infusion, run at a rate
@@ -21,7 +24,6 @@ Each bolus given and each infusion started is an administration. You report acti
 For a "given" or "started" action, report:
 - action: "given" or "started"
 - entity: {entity}
-- standard_name: {standard_name}
 - dose, dose_unit, rate (an infusion only), rate_unit and route, when stated
 - quotes: {quotes}
 
@@ -45,7 +47,7 @@ Return only what the new segment states:
 - Report a medication only when the new segment states it was given or started during this encounter; one planned, drawn up, considered or only asked about is not reported, and the patient's regular medications are medical history, not medications given.
 - When the new segment is about an administration in the previous extractions ("the ketamine", "go up on it"), report an action with its ref; never a new administration for it. When several could be meant, it is the most recent one of that medication.
 - Another dose of a medication is a new "given" administration, even when one was given before.
-- The standard_name is the medication the quote itself names; never take it from another administration.
+- The entity is the medication the quote itself names; never take it from another administration.
 - Report each new administration of the new segment once, with what the segment states for it.
 - A restatement of what the previous extractions already have (read back, or at handover) is not reported.
 - Base every item solely on what the new segment states; do not assume a dose, rate, unit or route that has not been stated.
@@ -54,13 +56,13 @@ Return only what the new segment states:
 Return only a JSON object of the form {"extractions": [...]}, one item in the list for each action you report, in order of occurrence, and nothing else.
 
 For example, if the previous extractions are [] and the new segment says "Five of morphine IV, pushing now. And start the noradrenaline, drip at 5 micrograms a minute", return:
-{"extractions": [{"action": "given", "entity": "morphine", "standard_name": "morphine", "dose": 5, "route": "intravenous", "quotes": ["Five of morphine IV, pushing now"]}, {"action": "started", "entity": "noradrenaline", "standard_name": "norepinephrine", "rate": 5, "rate_unit": "mcg/min", "quotes": ["start the noradrenaline, drip at 5 micrograms a minute"]}]}
+{"extractions": [{"action": "given", "entity": "morphine", "dose": 5, "route": "intravenous", "quotes": ["Five of morphine IV, pushing now"]}, {"action": "started", "entity": "norepinephrine", "rate": 5, "rate_unit": "mcg/min", "quotes": ["start the noradrenaline, drip at 5 micrograms a minute"]}]}
 
-If the previous extractions are then [{"id": "morphine-1", "type": "bolus", "entity": "morphine", "standard_name": "morphine", "dose": 5, "route": "intravenous", "status": "given"}, {"id": "norepinephrine-1", "type": "infusion", "entity": "noradrenaline", "standard_name": "norepinephrine", "rate": 5, "rate_unit": "mcg/min", "status": "running"}] and the new segment says "That morphine was five milligrams. Pressure's still soft, go up on the norad to 8", return:
+If the previous extractions are then [{"id": "morphine-1", "type": "bolus", "entity": "morphine", "dose": 5, "route": "intravenous", "status": "given"}, {"id": "norepinephrine-1", "type": "infusion", "entity": "norepinephrine", "rate": 5, "rate_unit": "mcg/min", "status": "running"}] and the new segment says "That morphine was five milligrams. Pressure's still soft, go up on the norad to 8", return:
 {"extractions": [{"action": "update", "ref": "morphine-1", "dose": 5, "dose_unit": "mg", "quotes": ["That morphine was five milligrams"]}, {"action": "rate_changed", "ref": "norepinephrine-1", "rate": 8, "quotes": ["go up on the norad to 8"]}]}
 
-If the previous extractions are then [{"id": "morphine-1", "type": "bolus", "entity": "morphine", "standard_name": "morphine", "dose": 5, "dose_unit": "mg", "route": "intravenous", "status": "given"}, {"id": "norepinephrine-1", "type": "infusion", "entity": "noradrenaline", "standard_name": "norepinephrine", "rate": 8, "rate_unit": "mcg/min", "status": "running"}] and the new segment says "BP 92 over 60. Push another 5 of morphine. Morphine 5 milligrams in. Norad up to 10. Norad's at 10 micrograms a minute now.", the read-backs are the same actions, so return one action each:
-{"extractions": [{"action": "given", "entity": "morphine", "standard_name": "morphine", "dose": 5, "dose_unit": "mg", "quotes": ["Push another 5 of morphine.", "Morphine 5 milligrams in."]}, {"action": "rate_changed", "ref": "norepinephrine-1", "rate": 10, "rate_unit": "mcg/min", "quotes": ["Norad up to 10.", "Norad's at 10 micrograms a minute now."]}]}
+If the previous extractions are then [{"id": "morphine-1", "type": "bolus", "entity": "morphine", "dose": 5, "dose_unit": "mg", "route": "intravenous", "status": "given"}, {"id": "norepinephrine-1", "type": "infusion", "entity": "norepinephrine", "rate": 8, "rate_unit": "mcg/min", "status": "running"}] and the new segment says "BP 92 over 60. Push another 5 of morphine. Morphine 5 milligrams in. Norad up to 10. Norad's at 10 micrograms a minute now.", the read-backs are the same actions, so return one action each:
+{"extractions": [{"action": "given", "entity": "morphine", "dose": 5, "dose_unit": "mg", "quotes": ["Push another 5 of morphine.", "Morphine 5 milligrams in."]}, {"action": "rate_changed", "ref": "norepinephrine-1", "rate": 10, "rate_unit": "mcg/min", "quotes": ["Norad up to 10.", "Norad's at 10 micrograms a minute now."]}]}
 
 If the new segment says "Do we want the norad at 12? Let's hold for now. For handover, she's had 10 of morphine and the norad's at 10.", nothing was given or changed, so return:
 {"extractions": []}

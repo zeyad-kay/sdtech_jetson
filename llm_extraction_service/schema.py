@@ -742,13 +742,23 @@ def _check_route(obj: Any) -> None:
 
 @dataclass(kw_only=True)
 class Medication:
-    """A new administration: a bolus "given" or an infusion "started", the medication by its
-    generic name (entity, "ketamine" for "ket"), and its dose, rate and route when stated. type
-    follows from the action. A bolus has no rate. The routes must match medication_routes in
-    prompts/_shared.yaml."""
+    """A new administration: a bolus "given" or an infusion "started", the medication (entity,
+    one of ENTITIES: "ketamine" for "ket"), and its dose, rate and route when stated. type
+    follows from the action. A bolus has no rate. The ENTITIES must match medications.entities,
+    and the routes medication_routes, in prompts/_shared.yaml."""
 
     ACTIONS: ClassVar[dict[str, str]] = {"given": "bolus", "started": "infusion"}
     ROUTES: ClassVar[dict[str, tuple[str, ...]]] = ROUTES
+    ENTITIES: ClassVar[tuple[str, ...]] = (
+        "atropine", "calcium_chloride", "calcium_gluconate", "cefazolin", "ceftriaxone",
+        "dexamethasone", "dimenhydrinate", "ephedrine", "epinephrine", "fentanyl", "hydromorphone",
+        "hypertonic_saline", "ipratropium_bromide", "ketamine", "levetiracetam", "lidocaine",
+        "lorazepam", "magnesium_sulfate", "mannitol", "metoclopramide", "midazolam", "morphine",
+        "naloxone", "norepinephrine", "normal_saline_solution", "ondansetron", "phenylephrine",
+        "potassium_chloride", "propofol", "propranolol", "ringers_lactate_solution", "rocuronium",
+        "salbutamol", "sodium_bicarbonate", "succinyl_choline", "tranexamic_acid",
+        "vasopressin",
+    )
 
     action: str
     entity: str
@@ -765,8 +775,9 @@ class Medication:
         if self.action not in self.ACTIONS:
             raise ValidationError(f"action {self.action!r} is not one of {', '.join(self.ACTIONS)}")
         self.type = self.ACTIONS[self.action]
-        if not self.entity.strip():
-            raise ValidationError("'entity' is missing")
+        self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
+        if self.entity not in self.ENTITIES:
+            raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
         _check_range(self, "dose", 0)
         _check_range(self, "rate", 0)
         if self.type == "bolus" and self.rate is not None:
@@ -884,8 +895,9 @@ ENTITIES: dict[str, tuple[str, ...]] = {
     "patient_condition": PatientCondition.ENTITIES,
     "interventions": Intervention.ENTITIES,
     "mechanism_of_injury": MechanismOfInjury.ENTITIES,
+    "medications": Medication.ENTITIES,
 }
-CATEGORIES = (*ENTITIES, "medications")
+CATEGORIES = tuple(ENTITIES)
 
 
 def _parse_item(classes: dict[str, Any], d: Any, time_of: Optional[TimeOf] = None) -> Any:

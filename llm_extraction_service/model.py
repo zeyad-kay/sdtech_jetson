@@ -260,7 +260,8 @@ class QwenExtractor(LLMModel):
                                    category's entities in _shared.yaml, which must be exactly
                                    the schema's (a mismatch is an error); for interventions,
                                    whose entities are its categories, the not_an_intervention
-                                   line follows, from interventions.not_an_intervention
+                                   line follows, from interventions.not_an_intervention; for
+                                   medications, the medications it accepts
 
         {intervention_categories}  the intervention categories, comma-separated, underscores
                                    shown as spaces
@@ -549,6 +550,7 @@ class QwenExtractor(LLMModel):
             name = item.get("entity")  # a medication's generic name: "ketamine" links better than "ket"
             if not name:
                 continue  # a medication update: its administration has the codes
+            name = name.replace("_", " ")  # "tranexamic_acid" -> "tranexamic acid"
             item[system] = cached(name, system, lambda n: linker.link(n, system))
             if self._rxnav is not None:
                 item["rxnorm"] = cached(name, "rxnorm", self._rxnav)

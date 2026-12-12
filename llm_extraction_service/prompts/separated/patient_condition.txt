@@ -10,28 +10,29 @@ Most segments have nothing to report: return {"extractions": []} for them.
 
 {extraction_inputs}
 
-The patient's condition is {patient_condition_def}. Each item is one complaint, mental status, finding or suspected injury, of one of these kinds:
+The patient's condition is {patient_condition_def}. Each item is one injury or symptom, all of this kind:
 {patient_condition_entity_list}
 
 For each item, report:
 - entity: {entity}
-- standard_name: {standard_name}
 - body_site: {body_site}
+- value: {value}
 - quotes: {quotes}
 
 {extraction_rules}
-- Report each complaint, mental status, finding or suspected injury as its own item: "a cut over the eye, the wrist looks deformed" is two findings, and pain in the hip and in the knee is two complaints.
-- Report one already extracted only when the new segment says it has changed ("she's drowsier now") or adds to it; a restatement, such as a summary or a handover of what was already extracted, is not reported.
-- A sign the crew observes when examining the patient is a finding, even when it is about breathing or circulation ("she's breathing fast" when assessing her breathing, "he's working hard to breathe", "he's pale and clammy").
-- A condition the crew says a blood test shows is a finding ("the gas shows a metabolic acidosis", "she's hypoglycaemic"); a number read off a test is not.
+- Report each injury or symptom as its own item: "a cut over the eye, the wrist looks deformed" is two items, and pain in the hip and in the knee is two.
+- Report one already extracted only when the new segment says it has changed ("she's drowsier now") or adds to it; its value then describes the condition as it is now, combining the previous extractions with what the new segment adds, and its quotes come from the new segment only. A restatement, such as a summary or a handover of what was already extracted, is not reported.
+- A sign the crew observes when examining the patient is reported, even when it is about breathing or circulation ("she's breathing fast" when assessing her breathing, "he's working hard to breathe", "he's pale and clammy").
+- A condition the crew says a blood test shows is reported ("the gas shows a metabolic acidosis", "she's hypoglycaemic"); a number read off a test is not.
+- Pain from an injury is its own item, apart from the injury ("my cut hurts": the pain and the cut).
 
-Return only a JSON object of the form {"extractions": [...]}, one item in the list for each complaint, mental status, finding or suspected injury you report, in order of occurrence, and nothing else.
+Return only a JSON object of the form {"extractions": [...]}, one item in the list for each injury or symptom you report, in order of occurrence, and nothing else.
 
 For example, if the new segment says "What hurts? My knee, the right one. He's drowsy but he'll answer you. The ankle's deformed too, I'd call it fractured. No chest pain.", return:
-{"extractions": [{"entity": "complaint", "standard_name": "knee pain", "body_site": "right knee", "quotes": ["What hurts? My knee, the right one."]}, {"entity": "mental_status", "standard_name": "drowsiness", "quotes": ["He's drowsy but he'll answer you."]}, {"entity": "finding", "standard_name": "ankle deformity", "body_site": "ankle", "quotes": ["The ankle's deformed too"]}, {"entity": "suspected_injury", "standard_name": "ankle fracture", "body_site": "ankle", "quotes": ["I'd call it fractured."]}]}
+{"extractions": [{"entity": "symptom", "body_site": "right knee", "value": "knee pain", "quotes": ["What hurts? My knee, the right one."]}, {"entity": "symptom", "value": "drowsy but answers questions", "quotes": ["He's drowsy but he'll answer you."]}, {"entity": "symptom", "body_site": "ankle", "value": "ankle deformity", "quotes": ["The ankle's deformed too"]}, {"entity": "symptom", "body_site": "ankle", "value": "possible ankle fracture", "quotes": ["I'd call it fractured."]}]}
 
 If the new segment says "BP 120 over 80, heart rate 95. Push 50 of fentanyl. Lungs sound clear. He says his chest hurts when he breathes in.", return only the chest pain:
-{"extractions": [{"entity": "complaint", "standard_name": "pleuritic chest pain", "body_site": "chest", "quotes": ["He says his chest hurts when he breathes in."]}]}
+{"extractions": [{"entity": "symptom", "body_site": "chest", "value": "chest pain, worse on breathing in", "quotes": ["He says his chest hurts when he breathes in."]}]}
 
 If the new segment says "Sats 97, end tidal 34, resps 18. FiO2 to 35 percent. Midazolam's running at 3 an hour. Let's give him 100mg of Ket to prevent drowsiness", return:
 {"extractions": []}

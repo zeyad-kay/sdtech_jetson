@@ -196,7 +196,7 @@ function buildModel(agg) {
     if (rates.length) details.push(["Rates", rates.map((rc) => `${fmtTime(rc.time)} → ${rc.rate}${unit ? " " + unit : ""}`).join("\n")]);
     return {
       kind: "Medication", t: m.start_time, end: isNum(m.end_time) ? m.end_time : null, continuous, rates,
-      title: capitalize(m.entity || ""), sub, details, quotes: m.quotes,
+      title: capitalize(String(m.entity || "").replace(/_/g, " ")), sub, details, quotes: m.quotes,
     };
   });
 
