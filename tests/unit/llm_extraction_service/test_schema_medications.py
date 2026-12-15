@@ -21,7 +21,7 @@ def test_a_listed_medication_is_kept():
     assert items[0]["entity"] == "ketamine"
 
 
-@pytest.mark.parametrize("stated, entity", [("Tranexamic acid", "tranexamic_acid"), ("Normal saline solution", "normal_saline_solution"),
+@pytest.mark.parametrize("stated, entity", [("Tranexamic acid", "tranexamic_acid"), ("Normal saline", "normal_saline"),
                                             ("Fentanyl", "fentanyl"), ("succinyl-choline", "succinyl_choline")])
 def test_an_entity_is_normalized_to_its_listed_name(stated, entity):
     items, errors = given(stated)

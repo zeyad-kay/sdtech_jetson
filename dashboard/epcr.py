@@ -3,15 +3,20 @@
 
 The extraction service writes extractions/<category>.json, each a log of per-segment records
 [{"segment", "extractions": [...]}], with every quote a {"text", "time"} object, and
-extractions/medication_administrations.json, each medication administration's current state
-(see llm_extraction_service/schema.py). This reads them into the shape the page expects:
+extractions/medication_administrations.json, each medication administration's current state,
+and extractions/aggregate_demographics.json, each demographic's value by majority of its
+statements (see llm_extraction_service/schema.py). This reads them into the shape the page expects:
 
     {"medications": [...], "interventions": [...], "vital_signs": [...], "demographics": [...],
      "mechanism_of_injury": [...], "medical_history": [...], "patient_condition": [...]}
 
 Quotes become their text, and an item gets "time" (its earliest quote, seconds from the start)
-and "times" (all of its quotes'). Demographics keep the latest statement of each, and the
-mechanism of injury its latest description. A medication is drawn from its administration: an
+and "times" (all of its quotes'). Demographics come from aggregate_demographics.json, each with
+"support", "total", "agreement" and "alternatives" (the other values stated, as text); without
+that file, the latest statement of each. The mechanism of injury comes from
+aggregate_mechanism_of_injury.json (the cause most segments give, with the latest details), or
+without it its latest item. The medical history comes from aggregate_medical_history.json, each
+item once however often it was stated, or without it every item of every segment. A medication is drawn from its administration: an
 infusion runs from when it was started to when it was stopped, or to the last segment taken in
 while it is still running, with a rate change at each new rate.
 """
@@ -20,8 +25,9 @@ from typing import Any
 
 CATEGORIES = ("medications", "interventions", "vital_signs", "mechanism_of_injury",
               "demographics", "medical_history", "patient_condition")
-HISTORY_KINDS: dict[str | None, str] = {"family_history": "Family history", "patient_history": "Patient history",
-                 "comorbidity": "Comorbidity"}
+HISTORY_KINDS: dict[str | None, str] = {"condition": "Conditions", "surgery": "Surgeries", "medication": "Medications",
+                                        "allergy": "Allergies", "substance_use": "Substance use"}
+FAMILY_HISTORY = "Family history"  # the group of a relative's history (member other than the patient)
 CONDITION_KINDS: dict[str | None, str] = {"symptom": "Symptom"}
 
 
@@ -105,6 +111,35 @@ def _medications(administrations: Any, now: float | None) -> list[dict]:
     return sorted(meds, key=lambda m: m["start_time"] if m["start_time"] is not None else 1e12)
 
 
+def _history_item(h: dict) -> dict:
+    """A medical history item as the page shows it: grouped by its kind, or under family history
+    when it is a relative's, whose note names the relative ("Father: heart attack at 50")."""
+    note = h.get("value") or (h["quotes"] or [""])[0]
+    member = h.get("member") or "patient"
+    if member != "patient":
+        return {**h, "note": f"{member.replace('_', ' ').capitalize()}: {note}", "kind": FAMILY_HISTORY}
+    return {**h, "note": note, "kind": HISTORY_KINDS.get(h.get("entity"), h.get("entity"))}
+
+
+def _demographic_value(d: dict) -> Any:
+    return d.get("value") if d.get("entity") == "sex" else _with_unit(d.get("value"), d.get("unit"))
+
+
+def _demographics(aggregate: Any, records: Any) -> list[dict]:
+    """Each demographic as the page shows it: from aggregate_demographics.json (the value most
+    statements give, with their agreement and the other values), or, without it, the latest
+    statement of each."""
+    if isinstance(aggregate, list):
+        return [{**_timed(d), "value": _demographic_value(d),
+                 "alternatives": [{**a, "value": _demographic_value({**a, "entity": d.get("entity")})}
+                                  for a in d.get("alternatives") or [] if isinstance(a, dict)]}
+                for d in aggregate if isinstance(d, dict)]
+    latest: dict[Any, dict] = {}
+    for d in _items(records):
+        latest[d.get("entity")] = {**d, "value": _demographic_value(d)}
+    return list(latest.values())
+
+
 def build(extractions: Any) -> dict | None:
     """The session's ePCR from its extractions ({<file stem>: its JSON}, e.g. {"vital_signs": [...]}),
     or None until the extraction service has taken in a segment (progress.json)."""
@@ -120,16 +155,19 @@ def build(extractions: Any) -> dict | None:
     for v in _items(raw["vital_signs"]):
         vitals.append({**v, "value": _vital_value(v)})
 
-    latest: dict[Any, dict] = {}  # demographics: the latest statement of each
-    for d in _items(raw["demographics"]):
-        latest[d.get("entity")] = {**d, "value": d.get("value") if d.get("entity") == "sex"
-                                   else _with_unit(d.get("value"), d.get("unit"))}
+    demographics = _demographics(extractions.get("aggregate_demographics"), raw["demographics"])
 
-    mechanism = _items(raw["mechanism_of_injury"])[-1:]  # the latest description is the fullest
+    # The mechanism as a whole (aggregate_mechanism_of_injury.json: the cause most segments give,
+    # the latest details); without it, the latest item, whose description is the fullest.
+    aggregate = extractions.get("aggregate_mechanism_of_injury")
+    mechanism = ([_timed(aggregate)] if isinstance(aggregate, dict) and aggregate
+                 else _items(raw["mechanism_of_injury"])[-1:])
 
-    history = [{**h, "note": h.get("value") or (h["quotes"] or [""])[0],
-                "kind": HISTORY_KINDS.get(h.get("entity"), h.get("entity"))}
-               for h in _items(raw["medical_history"])]
+    # The history with each item once (aggregate_medical_history.json); without it, every item.
+    aggregate_history = extractions.get("aggregate_medical_history")
+    history = [_history_item(h) for h in ([_timed(h) for h in aggregate_history if isinstance(h, dict)]
+                                          if isinstance(aggregate_history, list)
+                                          else _items(raw["medical_history"]))]
 
     condition = [{**c, "kind": CONDITION_KINDS.get(c.get("entity"), c.get("entity"))}
                  for c in _items(raw["patient_condition"])]
@@ -140,7 +178,7 @@ def build(extractions: Any) -> dict | None:
         "medications": _medications(extractions.get("medication_administrations"), now),
         "interventions": interventions,
         "vital_signs": vitals,
-        "demographics": list(latest.values()),
+        "demographics": demographics,
         "mechanism_of_injury": mechanism,
         "medical_history": history,
         "patient_condition": condition,

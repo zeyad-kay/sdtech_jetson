@@ -10,24 +10,25 @@ Most segments have nothing to report: return {"extractions": []} for them.
 
 {extraction_inputs}
 
-Medical history is {medical_history_def}. Each item is one condition, surgery, medication, allergy or symptom, of one of these kinds:
+Medical history is {medical_history_def}. Each item is one condition, surgery, medication, allergy or substance use, the patient's or a relative's, of one of these kinds:
 {medical_history_entity_list}
 
 For each item, report:
 - entity: {entity}
+- member: {member}
 - value: {value}
 - quotes: {quotes}
 
 {extraction_rules}
-- Report each condition, surgery, medication, allergy or symptom as its own item, and one already extracted only when the new segment says more about it; a restatement is not reported.
+- Report each condition, surgery, medication, allergy or substance use as its own item, and one already extracted only when the new segment says more about it; a restatement is not reported.
 
-Return only a JSON object of the form {"extractions": [...]}, one item in the list for each condition, surgery, medication, allergy or symptom you report, in order of occurrence, and nothing else.
+Return only a JSON object of the form {"extractions": [...]}, one item in the list for each condition, surgery, medication, allergy or substance use you report, in order of occurrence, and nothing else.
 
-For example, if the new segment says "He's diabetic, takes metformin. His dad had a heart attack at fifty. He's had a cough for a week", return:
-{"extractions": [{"entity": "patient_history", "value": "diabetes", "quotes": ["He's diabetic"]}, {"entity": "patient_history", "value": "takes metformin", "quotes": ["takes metformin"]}, {"entity": "family_history", "value": "father: heart attack at 50", "quotes": ["His dad had a heart attack at fifty"]}, {"entity": "patient_history", "value": "cough for a week", "quotes": ["He's had a cough for a week"]}]}
+For example, if the new segment says "His wife says he's diabetic, takes metformin. His dad had a heart attack at fifty. He's had a cough for a week", return:
+{"extractions": [{"entity": "condition", "value": "diabetes", "quotes": ["His wife says he's diabetic"]}, {"entity": "medication", "value": "takes metformin", "quotes": ["takes metformin"]}, {"entity": "condition", "member": "father", "value": "heart attack at 50", "quotes": ["His dad had a heart attack at fifty"]}, {"entity": "condition", "value": "cough for a week", "quotes": ["He's had a cough for a week"]}]}
 
 If the new segment says "Heart rate 104, sats 95. Give him 4 of ondansetron IV. Any heart problems? He had a stent put in two years ago. His leg's bleeding again.", return only the stent:
-{"extractions": [{"entity": "patient_history", "value": "coronary stent two years ago", "quotes": ["Any heart problems? He had a stent put in two years ago."]}]}
+{"extractions": [{"entity": "surgery", "value": "coronary stent two years ago", "quotes": ["Any heart problems? He had a stent put in two years ago."]}]}
 
 If the new segment says "BP 132 over 85, MAP 100. Midazolam up to 4 an hour. PEEP to 8.", return:
 {"extractions": []}

@@ -31,8 +31,10 @@ class FakeExtractor:
         self.validation_errors = 0
         self._records: dict[str, list[dict]] = {}
 
-    def start(self, extractions: Optional[dict[str, list]] = None) -> None:
+    def start(self, categories: Optional[list[str]] = None,
+              extractions: Optional[dict[str, list]] = None) -> None:
         self.calls.append("start")
+        self.categories = categories
         self._records = {c: list((extractions or {}).get(c, [])) for c in CATEGORIES}
 
     def predict(self, segment: dict) -> dict[str, Any]:
@@ -44,7 +46,10 @@ class FakeExtractor:
             self._records[c].append({"segment": sid, "extractions": [{"entity": c}]})
         return {"segment": sid, "start": segment["start"], "end": segment["end"],
                 **{c: list(r) for c, r in self._records.items()},
-                "medication_administrations": [{"id": f"m-{sid}"}]}
+                "medication_administrations": [{"id": f"m-{sid}"}],
+                "aggregate_demographics": [{"entity": "sex", "segments": [sid]}],
+                "aggregate_mechanism_of_injury": {"cause": "fall", "segments": [sid]},
+                "aggregate_medical_history": [{"entity": "allergy", "value": "penicillin", "segments": [sid]}]}
 
     def stop(self) -> None:
         self.calls.append("stop")
@@ -105,6 +110,9 @@ def test_follows_segments_and_writes_the_epcr(session: Path, run_service: RunSer
     assert [r["segment"] for r in read(out / "medications.json")] == [1, 2, 3, 4]
     assert [r["segment"] for r in read(out / "vital_signs.json")] == [1, 2, 3, 4]
     assert read(out / "medication_administrations.json") == [{"id": "m-4"}]
+    assert read(out / "aggregate_demographics.json") == [{"entity": "sex", "segments": [4]}]
+    assert read(out / "aggregate_mechanism_of_injury.json") == {"cause": "fall", "segments": [4]}
+    assert read(out / "aggregate_medical_history.json") == [{"entity": "allergy", "value": "penicillin", "segments": [4]}]
     assert read(out / "progress.json") == {"segment": 4, "start": 4.0, "end": 4.5}
     assert read(out / "extractions.done") == {"status": "ok"}
 
@@ -118,6 +126,38 @@ def test_a_transcript_complete_without_segments_ends_at_once(session: Path, run_
     assert wait_until(lambda: finished(caplog))
     assert model.calls == ["start", "stop"]
     assert read(session / "extractions" / "extractions.done") == {"status": "ok"}
+
+
+def test_every_category_is_extracted_by_default(session: Path, run_service: RunService,
+                                                caplog: pytest.LogCaptureFixture) -> None:
+    model = FakeExtractor()
+    complete(session)
+    run_service(make_service(session.parent, model))
+    assert wait_until(lambda: finished(caplog))
+    assert model.categories is None
+
+
+def test_session_json_can_limit_the_categories(session: Path, run_service: RunService,
+                                               caplog: pytest.LogCaptureFixture) -> None:
+    info = read(session / "session.json")
+    (session / "session.json").write_text(json.dumps({**info, "extraction_categories": ["medications"]}))
+    model = FakeExtractor()
+    complete(session)
+    run_service(make_service(session.parent, model))
+    assert wait_until(lambda: finished(caplog))
+    assert model.categories == ["medications"]
+    assert read(session / "extractions" / "extractions.done") == {"status": "ok"}
+
+
+def test_extraction_categories_that_are_not_a_list_fail_the_session(session: Path, run_service: RunService,
+                                                                    caplog: pytest.LogCaptureFixture) -> None:
+    info = read(session / "session.json")
+    (session / "session.json").write_text(json.dumps({**info, "extraction_categories": "medications"}))
+    complete(session)
+    run_service(make_service(session.parent, FakeExtractor()))
+    assert wait_until(lambda: finished(caplog))
+    assert "extraction_categories must be a list" in caplog.text
+    assert read(session / "extractions" / "extractions.done") == {"status": "failed"}
 
 
 def test_a_failing_model_marks_the_extraction_failed(session: Path, run_service: RunService,

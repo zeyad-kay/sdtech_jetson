@@ -86,8 +86,9 @@ def require_file(path: Path) -> Path:
     return path
 
 
-def create_session(sessions_dir: Path, service: str) -> tuple[str, Path]:
+def create_session(sessions_dir: Path, service: str, info: dict | None = None) -> tuple[str, Path]:
     """Makes a new session directory with the server's layout, for `service` alone; returns (session_id, path).
+    info adds its keys to session.json (e.g. the extraction service's "extraction_categories").
 
     Ids are prefixed with "it-" so test sessions are easy to tell apart.
     """
@@ -103,7 +104,7 @@ def create_session(sessions_dir: Path, service: str) -> tuple[str, Path]:
             (path / name).mkdir()
         # Last, as the server does: the service may pick the session up from here on.
         write_json_atomic(path / "session.json", {"id": session_id, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                                                  "services": [service]})
+                                                  "services": [service], **(info or {})})
         return session_id, path
 
 
@@ -276,8 +277,9 @@ def check_resumed(service: str, log_file: Path, session_id: str, checks: Checks)
 
 
 def run(service: str, args: argparse.Namespace, feed: Feed, dry_run: str,
-        verify: Callable[[Path, str, Checks], None], input_name: str, output_name: str) -> None:
-    """The whole test: session, feed (which marks <session>/input_name complete), wait for the
+        verify: Callable[[Path, str, Checks], None], input_name: str, output_name: str,
+        session_info: dict | None = None) -> None:
+    """The whole test: session (session_info added to its session.json), feed (which marks <session>/input_name complete), wait for the
     service to mark <session>/output_name complete, verify(session_dir, session_id, checks).
     The output is verified whatever the marker says, to show what the service left; a marker
     other than {"status": "ok"} fails the test all the same.
@@ -294,7 +296,7 @@ def run(service: str, args: argparse.Namespace, feed: Feed, dry_run: str,
 
     if not log.handlers:
         testlog.setup(service, args.test_log_dir)
-    session_id, session_dir = create_session(args.sessions_dir, service)
+    session_id, session_dir = create_session(args.sessions_dir, service, session_info)
     log.info("session %s at %s", session_id, session_dir)
 
     restart = Restart(service, args, session_id, session_dir / output_name) if args.restart_after is not None else None

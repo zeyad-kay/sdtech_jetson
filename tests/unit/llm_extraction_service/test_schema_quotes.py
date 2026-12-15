@@ -13,7 +13,7 @@ def time_of(text):
 
 
 def check(quote):
-    return schema.validate("mechanism_of_injury", [{"entity": "blunt", "value": "fall", "quotes": [quote]}], time_of)
+    return schema.validate("mechanism_of_injury", [{"entity": "blunt", "cause": "fall", "quotes": [quote]}], time_of)
 
 
 def test_a_quoted_string_is_timed_from_the_transcript():
@@ -35,7 +35,7 @@ def test_a_quote_with_a_time_is_still_dropped_when_it_is_not_in_the_transcript()
 
 
 def test_a_saved_record_keeps_its_quote_times():
-    record = [{"entity": "blunt", "value": "fall", "quotes": [{"text": "fell off a roof", "time": 5.0}]}]
+    record = [{"entity": "blunt", "cause": "fall", "quotes": [{"text": "fell off a roof", "time": 5.0}]}]
     items, errors = schema.validate("mechanism_of_injury", record)
     assert errors == []
     assert items[0]["quotes"] == [{"text": "fell off a roof", "time": 5.0}]

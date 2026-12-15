@@ -126,7 +126,9 @@ function vitalReadings(agg) {
       const name = String(v.entity || "").replace(/_/g, " ").toLowerCase().trim();
       return { t: v.time, name, short: VITAL_NAMES[name] || capitalize(name), value: clean(v.value), v };
     })
-    .filter((r) => isNum(r.t) && r.value)
+    // A reading taken earlier ("initial BP was ...") is only dated by when it was said, so it is
+    // neither the latest reading nor a point on the trend.
+    .filter((r) => isNum(r.t) && r.value && r.v.timing !== "earlier")
     .sort((a, b) => a.t - b.t);
 }
 
@@ -163,7 +165,7 @@ function buildModel(agg) {
   // Medical history isn't on the timeline: it has its own panel, grouped by kind.
   const history = asList(agg.medical_history).map((n) => ({
     kind: "Medical history", t: n.time, group: n.kind || "Other",
-    title: n.value || n.note || (n.quotes || []).filter(Boolean).join(" "),
+    title: n.note || n.value || (n.quotes || []).filter(Boolean).join(" "),  // note names a relative
     details: n.kind ? [["Kind", n.kind]] : [], quotes: n.quotes, times: n.times,
   }));
   const condition = asList(agg.patient_condition).map((c) => {
@@ -239,15 +241,29 @@ function renderHeader(agg, detail) {
   const sex = find("sex") || find("gender");
   const age = find("age");
   const weight = find("weight");
-  const sexLetter = sex && clean(sex.value) ? clean(sex.value).charAt(0).toUpperCase() : null;
-  const ageNum = age && clean(age.value) ? (String(age.value).match(/\d+/) || [clean(age.value)])[0] : null;
+  // A "?" marks a demographic the transcript gave more than one value for.
+  const doubt = (d) => (asList(d && d.alternatives).length ? "?" : "");
+  const sexLetter = sex && clean(sex.value) ? clean(sex.value).charAt(0).toUpperCase() + doubt(sex) : null;
+  const ageNum = age && clean(age.value) ? (String(age.value).match(/\d+/) || [clean(age.value)])[0] + doubt(age) : null;
   $("patient-text").textContent = [sexLetter, ageNum].filter(Boolean).join(" · ") || "–";
-  $("patient").title = ["Sex: " + (sex ? sex.value : "unknown"), "Age: " + (age ? age.value : "unknown"),
-                        weight ? "Weight: " + weight.value : null].filter(Boolean).join("\n");
+  // The tooltip: each value, how many of its statements agree, and the others they gave.
+  const describe = (label, d) => {
+    if (!d) return `${label}: unknown`;
+    const agree = isNum(d.total) && d.total > 1 ? ` (${d.support} of ${d.total} statements)` : "";
+    const others = asList(d.alternatives).map((a) => `${a.value} ×${a.support}`).join(", ");
+    return `${label}: ${d.value}${agree}` + (others ? `; also ${others}` : "");
+  };
+  $("patient").title = [describe("Sex", sex), describe("Age", age),
+                        weight ? describe("Weight", weight) : null].filter(Boolean).join("\n");
 
   const moi = asList(agg && agg.mechanism_of_injury)[0];
-  // Its entity is the trauma type ("blunt"), its value the description.
-  const moiText = moi && moi.value ? `${capitalize(String(moi.entity || "").replace(/_/g, " "))}: ${moi.value}` : "";
+  // Its entity is the trauma type ("blunt"), its cause what caused it ("fall"), its details the
+  // circumstances: "Blunt · Fall: from a ladder of about 3 m".
+  const words = (s) => capitalize(String(s || "").replace(/_/g, " "));
+  const moiCause = moi && clean(moi.cause) ? words(moi.cause) : "";
+  const moiDetails = moi && clean(moi.details) ? moi.details : "";
+  const moiText = moiCause
+    ? [words(moi.entity), moiCause + (moiDetails ? `: ${moiDetails}` : "")].filter(Boolean).join(" · ") : "";
   $("mechanism-title").textContent = moiText || "No mechanism of injury yet";
   $("mechanism-title").title = moiText;
 
@@ -518,7 +534,7 @@ function renderInjuries(model) {
 
 // ── medical history ─────────────────────────────────────────────────────────
 
-const HISTORY_ORDER = ["Patient history", "Comorbidity", "Family history"];
+const HISTORY_ORDER = ["Allergies", "Medications", "Conditions", "Surgeries", "Substance use", "Family history"];
 
 function renderHistory(model) {
   const box = $("history-groups");
