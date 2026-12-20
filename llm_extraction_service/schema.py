@@ -5,28 +5,24 @@ Sex, ...), holding only its own fields and checking its own rules in __post_init
 so an invalid one can't be built at all. An item's "entity" picks its class
 (VITAL_SIGNS, DEMOGRAPHICS); from_dict() turns the model's JSON into the class,
 converting what it can ("111" -> 111, "M" -> "male") and raising ValidationError
-otherwise. Demographics is one record with a field per demographic, and is
-complete once every field is known. Medical history items all have the same
-fields, so they share one class, MedicalHistory, as the patient's current condition
-(complaints, mental status, findings, suspected injuries) shares PatientCondition and the
-mechanism of injury has MechanismOfInjury.
+otherwise. Demographics is one record with a field per demographic. Medical
+history items all have the same fields, so they share one class, MedicalHistory,
+as the patient's current condition (its injuries and symptoms, all one kind)
+shares PatientCondition and the mechanism of injury has MechanismOfInjury.
 
-The module does two jobs for the extraction service:
-  1. validate(category, reply) checks a category of the model's reply and gives
-     it back in the templates' format, keeping the valid items and reporting the
-     rest.
-  2. is_complete(category, state) tells when demographics or mechanism_of_injury
-     is done, so its extraction call can be skipped for the rest of the session.
+For the extraction service, validate(category, reply) checks a category of the
+model's reply and gives it back in the templates' format, keeping the valid items
+and reporting the rest.
 
-The JSON is as in the templates: {"entity", "standard_name", <fields>, "quotes"},
+The JSON is as in the templates: {"entity", <fields>, "quotes"},
 each quote a {"text", "time"} object, and every quote has its time. The model only
 returns quote text (a quote may be a plain string), so parse() and validate() take
 time_of(text), which gives a quote's time, or None when it can't be found in the
-transcript. Such a quote is dropped and reported, and an item left with no quote is
-invalid.
+transcript. Every quote of the reply is looked up that way, and a time the model gives
+with one is ignored, so a quote's time is always when its words were said. A quote not
+found is dropped and reported, and an item left with no quote is invalid.
 
     state, errors = validate("vital_signs", reply["vital_signs"], time_of)
-    if is_complete("demographics", state["demographics"]): ...skip the call
 """
 
 import re
@@ -184,6 +180,22 @@ def _check_quotes(obj: Any) -> None:
         raise ValidationError("'quotes' is empty")
 
 
+TIMINGS = ("earlier",)  # a vital sign reading's timing, besides None (taken now)
+# Other words for a timing, taken as it ("current" and "now" mean None).
+TIMING_NAMES: dict[str, Optional[str]] = {"current": None, "now": None, "earlier": "earlier", "past": "earlier",
+                                          "previous": "earlier", "initial": "earlier", "before": "earlier"}
+
+
+def _check_timing(obj: Any) -> None:
+    """A vital sign's timing is None (taken now) or one of TIMINGS; other words for one are taken as it."""
+    if obj.timing is None:
+        return
+    timing = str(obj.timing).strip().lower()
+    if timing not in TIMING_NAMES:
+        raise ValidationError(f"timing {obj.timing!r} is not one of current, {', '.join(TIMINGS)}")
+    obj.timing = TIMING_NAMES[timing]
+
+
 def _check_range(obj: Any, name: str, low: Optional[Number] = None, high: Optional[Number] = None,
                  whole: bool = False) -> None:
     """Field name, when set, lies in [low, high] (and is a whole number if whole; it is then
@@ -198,10 +210,6 @@ def _check_range(obj: Any, name: str, low: Optional[Number] = None, high: Option
     if (low is not None and v < low) or (high is not None and v > high):
         bounds = f"from {low} to {high}" if high is not None else f"at least {low}"
         raise ValidationError(f"{getattr(obj, 'ENTITY', name)} {name} must be {bounds}, got {v!r}")
-
-
-def _default_name(obj: Any) -> None:
-    obj.standard_name = obj.standard_name or obj.STANDARD_NAME
 
 
 # --- quotes ------------------------------------------------------------------------------
@@ -222,39 +230,45 @@ class Quote:
 
     @classmethod
     def from_dict(cls, d: Union[str, dict], time_of: Optional[TimeOf] = None) -> "Quote":
-        """A quote from {"text", "time"}, or from its text alone (a string, or no "time"),
-        timed by time_of. Raises QuoteNotFound when time_of can't find it, and
-        ValidationError when there is no time_of to ask."""
+        """A quote from its text (a string, or {"text"}) or from {"text", "time"}.
+
+        With time_of (checking the model's reply), the text is looked up in the transcript and
+        its time is the one time_of gives, whatever time came with it: QuoteNotFound when it
+        isn't there. Without time_of (a record already saved), the time that came with it is
+        kept: ValidationError when there is none."""
         if isinstance(d, str):
             d = {"text": d}
         d = _dict(d)
-        text, t = _text(d, "text"), d.get("time")
-        if t is None:
-            if time_of is None:
-                raise ValidationError(f"quote {text!r} has no time")
+        text = _text(d, "text")
+        if time_of is not None:
             t = time_of(text)
             if t is None:
                 raise QuoteNotFound(f"quote not found in the transcript: {text!r}")
-        return cls(text=text, time=t)
+            return cls(text=text, time=t)
+        if d.get("time") is None:
+            raise ValidationError(f"quote {text!r} has no time")
+        return cls(text=text, time=d["time"])
 
 
 # --- vital signs: one class per vital sign -------------------------------------------------
 # kw_only, so the required quotes can come last, after the optional fields, as in the templates.
+# Each has timing: None for a reading taken now (as it is stated), or "earlier" for one the
+# transcript says was taken before ("initial BP was 188/111", "improved from 91%"); its quotes'
+# times are when it was said, not when it was taken (see _check_timing).
 
 @dataclass(kw_only=True)
 class BloodPressure:
     ENTITY: ClassVar[str] = "blood_pressure"
-    STANDARD_NAME: ClassVar[str] = "blood pressure"
 
-    standard_name: Optional[str] = None
     systolic: Number
     diastolic: Number
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "diastolic", 1)
         if self.systolic <= self.diastolic:
             raise ValidationError(f"systolic {self.systolic} is not above diastolic {self.diastolic}")
@@ -270,16 +284,15 @@ class BloodPressure:
 @dataclass(kw_only=True)
 class MeanArterialPressure:
     ENTITY: ClassVar[str] = "map"
-    STANDARD_NAME: ClassVar[str] = "mean arterial pressure"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 1)
 
     @classmethod
@@ -293,16 +306,15 @@ class MeanArterialPressure:
 @dataclass(kw_only=True)
 class HeartRate:
     ENTITY: ClassVar[str] = "heart_rate"
-    STANDARD_NAME: ClassVar[str] = "heart rate"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 0)
 
     @classmethod
@@ -316,16 +328,15 @@ class HeartRate:
 @dataclass(kw_only=True)
 class Saturation:
     ENTITY: ClassVar[str] = "saturation"
-    STANDARD_NAME: ClassVar[str] = "oxygen saturation"
 
-    standard_name: Optional[str] = None
     value: Number  # percent
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 0, 100)
 
     @classmethod
@@ -339,16 +350,15 @@ class Saturation:
 @dataclass(kw_only=True)
 class RespiratoryRate:
     ENTITY: ClassVar[str] = "respiratory_rate"
-    STANDARD_NAME: ClassVar[str] = "respiratory rate"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 0)
 
     @classmethod
@@ -362,16 +372,15 @@ class RespiratoryRate:
 @dataclass(kw_only=True)
 class EndTidalCO2:
     ENTITY: ClassVar[str] = "end_tidal_co2"
-    STANDARD_NAME: ClassVar[str] = "end-tidal carbon dioxide"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 0)
 
     @classmethod
@@ -385,16 +394,15 @@ class EndTidalCO2:
 @dataclass(kw_only=True)
 class PeakPressure:
     ENTITY: ClassVar[str] = "peak_pressure"
-    STANDARD_NAME: ClassVar[str] = "peak pressure"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 0)
 
     @classmethod
@@ -408,16 +416,15 @@ class PeakPressure:
 @dataclass(kw_only=True)
 class Temperature:
     ENTITY: ClassVar[str] = "temperature"
-    STANDARD_NAME: ClassVar[str] = "body temperature"
 
-    standard_name: Optional[str] = None
     value: Number  # °C or °F, as stated
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 1)
 
     @classmethod
@@ -434,18 +441,17 @@ class GCS:
     stated; when all three are, they add up to the total."""
 
     ENTITY: ClassVar[str] = "gcs"
-    STANDARD_NAME: ClassVar[str] = "Glasgow Coma Scale"
 
-    standard_name: Optional[str] = None
     value: int
     eye: Optional[int] = None
     verbal: Optional[int] = None
     motor: Optional[int] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 3, 15, whole=True)
         _check_range(self, "eye", 1, 4, whole=True)
         _check_range(self, "verbal", 1, 5, whole=True)
@@ -465,16 +471,15 @@ class GCS:
 @dataclass(kw_only=True)
 class Glucose:
     ENTITY: ClassVar[str] = "glucose"
-    STANDARD_NAME: ClassVar[str] = "blood glucose"
 
-    standard_name: Optional[str] = None
     value: Number  # mmol/L or mg/dL, as stated
     unit: Optional[str] = None
+    timing: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
+        _check_timing(self)
         _check_range(self, "value", 0)
 
     @classmethod
@@ -495,15 +500,12 @@ VITAL_SIGNS: dict[str, type] = {cls.ENTITY: cls for cls in get_args(VitalSign)}
 @dataclass(kw_only=True)
 class Age:
     ENTITY: ClassVar[str] = "age"
-    STANDARD_NAME: ClassVar[str] = "age"
 
-    standard_name: Optional[str] = None
     value: Number  # years, unless unit says otherwise
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0, 130)
 
@@ -518,16 +520,13 @@ class Age:
 @dataclass(kw_only=True)
 class Sex:
     ENTITY: ClassVar[str] = "sex"
-    STANDARD_NAME: ClassVar[str] = "sex"
     SEXES: ClassVar[dict[str, str]] = {"male": "male", "m": "male", "man": "male",
                                        "female": "female", "f": "female", "woman": "female"}
 
-    standard_name: Optional[str] = None
     value: str  # "male" or "female"
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         sex = self.SEXES.get(str(self.value).strip().lower())
         if sex is None:
@@ -545,15 +544,12 @@ class Sex:
 @dataclass(kw_only=True)
 class Weight:
     ENTITY: ClassVar[str] = "weight"
-    STANDARD_NAME: ClassVar[str] = "weight"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0.1)
 
@@ -568,15 +564,12 @@ class Weight:
 @dataclass(kw_only=True)
 class Height:
     ENTITY: ClassVar[str] = "height"
-    STANDARD_NAME: ClassVar[str] = "height"
 
-    standard_name: Optional[str] = None
     value: Number
     unit: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        _default_name(self)
         _check_quotes(self)
         _check_range(self, "value", 0.1)
 
@@ -590,7 +583,7 @@ class Height:
 
 @dataclass
 class Demographics:
-    """The patient's demographics, one field per demographic; complete once every field is known.
+    """The patient's demographics, one field per demographic.
 
     In JSON it is the templates' list of items, in field order; a demographic stated twice
     keeps the later statement.
@@ -600,14 +593,6 @@ class Demographics:
     sex: Optional[Sex] = None
     weight: Optional[Weight] = None
     height: Optional[Height] = None
-
-    @property
-    def complete(self) -> bool:
-        """Every demographic is known, so the extraction call can stop."""
-        return not self.missing()
-
-    def missing(self) -> list[str]:
-        return [f.name for f in fields(self) if getattr(self, f.name) is None]
 
     @classmethod
     def from_list(cls, reply: Any, time_of: Optional[TimeOf] = None) -> tuple["Demographics", list[str]]:
@@ -635,20 +620,57 @@ DEMOGRAPHICS: dict[str, type] = {cls.ENTITY: cls for cls in (Age, Sex, Weight, H
 
 @dataclass(kw_only=True)
 class MedicalHistory:
-    """The patient's own history, their family's; the content is in its quotes.
-    The three have the same fields, so they share this class."""
+    """One item of a person's history: its kind (entity: a baseline condition, a clinical
+    syndrome such as a disease, disorder or injury; a prior symptom, one that began before the
+    incident, long-standing or recent, a current one being a PatientCondition; a surgery, a home
+    medication, an allergy or substance use), whose it is (member: the patient, or a relative for
+    family history; "patient" when not given), and its name (value: the syndrome, symptom,
+    surgery, medication, allergen or substance, e.g. "penicillin", "heart attack"). member is
+    whose history it is, never who gave it: "his wife says he's diabetic" is the patient's. The
+    kinds have the same fields, so they share this class. The ENTITIES must match
+    medical_history.entities in prompts/_shared.yaml."""
 
-    ENTITIES: ClassVar[tuple[str, ...]] = ("family_history", "patient_history")
+    ENTITIES: ClassVar[tuple[str, ...]] = ("baseline_condition", "prior_symptom", "surgery", "medication",
+                                           "allergy", "substance_use")
+    MEMBERS: ClassVar[tuple[str, ...]] = ("patient", "mother", "father", "sibling", "child", "grandparent",
+                                          "other_relative")
+    # Other words for a member, taken as it.
+    MEMBER_NAMES: ClassVar[dict[str, str]] = {
+        "self": "patient", "mom": "mother", "mum": "mother", "dad": "father",
+        "brother": "sibling", "sister": "sibling", "son": "child", "daughter": "child",
+        "grandmother": "grandparent", "grandfather": "grandparent", "grandma": "grandparent",
+        "grandpa": "grandparent", "relative": "other_relative"}
+    # A substance use's value is "alcohol" for any drink and "tobacco" for any smoking, vaping or
+    # nicotine (a drug keeps the name said, "acid", "weed"): these names for one, once SUBSTANCE_QUALIFIERS are
+    # taken off ("beers", "alcohol dependence", "nicotine use"), are taken as it.
+    SUBSTANCE_NAMES: ClassVar[dict[str, str]] = {
+        **dict.fromkeys(("alcohol", "beer", "beers", "wine", "liquor", "whiskey", "whisky", "vodka", "rum",
+                         "gin", "tequila", "bourbon", "brandy", "scotch", "cognac", "champagne", "hennessy",
+                         "booze", "etoh", "ethanol", "drinking", "drink", "drinks", "mixed drink",
+                         "mixed drinks", "alcoholic beverages", "alcoholic drinks", "cocktails", "shots"),
+                        "alcohol"),
+        **dict.fromkeys(("tobacco", "cigarette", "cigarettes", "cigar", "cigars", "smoking", "smoker",
+                         "cigarette smoking", "nicotine", "vape", "vaping", "e-cigarette", "e-cigarettes",
+                         "chewing tobacco", "chew", "snuff"), "tobacco")}
+    SUBSTANCE_QUALIFIERS: ClassVar[frozenset[str]] = frozenset(
+        "use abuse dependence dependency habit heavy social occasional daily regular history".split())
 
     entity: str
-    standard_name: Optional[str] = None
+    member: str = "patient"
+    value: str
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
         self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
         if self.entity not in self.ENTITIES:
             raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
-        self.standard_name = self.standard_name or self.entity.replace("_", " ")
+        member = re.sub(r"[\s-]+", "_", self.member.strip().lower())
+        self.member = self.MEMBER_NAMES.get(member, member)
+        if self.member not in self.MEMBERS:
+            raise ValidationError(f"member {self.member!r} is not one of {', '.join(self.MEMBERS)}")
+        if self.entity == "substance_use":
+            name = " ".join(w for w in self.value.lower().split() if w not in self.SUBSTANCE_QUALIFIERS)
+            self.value = self.SUBSTANCE_NAMES.get(name, self.value)
         _check_quotes(self)
 
     @classmethod
@@ -661,23 +683,23 @@ class MedicalHistory:
 
 @dataclass(kw_only=True)
 class PatientCondition:
-    """The patient's current condition, one item each: a complaint they report, their mental
-    status, an abnormal finding of the crew's assessment, or an injury the crew suspects. Its
-    standard_name is the condition in clinical terms ("jaw pain"), and body_site where it is,
-    when stated. The ENTITIES must match patient_condition.entities in prompts/_shared.yaml."""
+    """The patient's current condition, one item each, all of one kind (entity, "symptom"): an
+    injury seen, reported or suspected, or anything else abnormal the patient reports or the
+    crew observes, mental status included; where it is (body_site, when stated), and a description of it (value: the
+    condition in clinical terms and what is stated about it, e.g. "knee pain, 7 out of 10, worse
+    on standing"). The ENTITIES must match patient_condition.entities in prompts/_shared.yaml."""
 
-    ENTITIES: ClassVar[tuple[str, ...]] = ("complaint", "mental_status", "finding", "suspected_injury")
+    ENTITIES: ClassVar[tuple[str, ...]] = ("symptom",)
 
     entity: str
-    standard_name: Optional[str] = None
     body_site: Optional[str] = None
+    value: str
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
         self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
         if self.entity not in self.ENTITIES:
             raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
-        self.standard_name = self.standard_name or self.entity.replace("_", " ")
         _check_quotes(self)
 
     @classmethod
@@ -690,14 +712,34 @@ class PatientCondition:
 
 @dataclass(kw_only=True)
 class MechanismOfInjury:
-    """How the injury happened, as one description."""
+    """How the injury happened: its trauma type (entity, one of ENTITIES), what caused it (cause,
+    one of CAUSES, e.g. "fall") and the circumstances stated (details, e.g. "from a ladder of
+    about 3 m, landed on his back"). The ENTITIES and CAUSES must match mechanism_of_injury's
+    entities and causes in prompts/_shared.yaml."""
+
+    ENTITIES: ClassVar[tuple[str, ...]] = ("blunt", "penetrating", "thermal", "blast")
+    CAUSES: ClassVar[tuple[str, ...]] = ("fall", "vehicle_collision", "pedestrian_struck", "assault", "gunshot",
+                                         "stabbing", "cut", "burn", "explosion", "crush", "other")
+    # Other names for a cause, taken as it.
+    CAUSE_NAMES: ClassVar[dict[str, str]] = {
+        "mvc": "vehicle_collision", "mva": "vehicle_collision", "motor_vehicle_collision": "vehicle_collision",
+        "motorcycle_collision": "vehicle_collision", "bicycle_collision": "vehicle_collision",
+        "car_crash": "vehicle_collision", "pedestrian": "pedestrian_struck", "gsw": "gunshot",
+        "shooting": "gunshot", "stab": "stabbing", "laceration": "cut", "blast": "explosion"}
 
     entity: str
+    cause: str
+    details: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        if not self.entity.strip():
-            raise ValidationError("'entity' is missing")
+        self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
+        if self.entity not in self.ENTITIES:
+            raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
+        cause = re.sub(r"[\s-]+", "_", self.cause.strip().lower())
+        self.cause = self.CAUSE_NAMES.get(cause, cause)
+        if self.cause not in self.CAUSES:
+            raise ValidationError(f"cause {self.cause!r} is not one of {', '.join(self.CAUSES)}")
         _check_quotes(self)
 
     @classmethod
@@ -710,40 +752,32 @@ class MechanismOfInjury:
 
 # --- interventions ----------------------------------------------------------------------------
 
-def _category_name(category: Any) -> str:
-    """An intervention category as the schema spells it ("Blood product" is blood_product)."""
-    return re.sub(r"[\s-]+", "_", str(category or "").strip().lower())
-
-
 @dataclass(kw_only=True)
 class Intervention:
-    """A procedure performed on the patient: what was done (entity, e.g. "endotracheal
-    intubation"), which of the CATEGORIES it is, and its details when stated (size, site,
-    settings). The categories must match intervention_categories in prompts/_shared.yaml."""
+    """A procedure performed on the patient: its category (entity, one of ENTITIES), what was
+    done and how (value: the procedure or device, then its settings, size or site, e.g.
+    "intraosseous, right tibia"), and what it showed (findings: an ECG's or a scan's results,
+    whether a procedure worked, e.g. "sinus tachycardia"), each when stated. The ENTITIES
+    must match interventions.entities in prompts/_shared.yaml."""
 
-    CATEGORIES: ClassVar[tuple[str, ...]] = (
+    ENTITIES: ClassVar[tuple[str, ...]] = (
         "advanced_airway", "mechanical_ventilation", "oxygen_therapy", "chest_decompression",
         "ultrasound", "cardiac_monitoring", "electrical_therapy", "vascular_access",
         "spinal_motion_restriction", "blood_product", "cardiac_arrest_care",
     )
-    # The category the model gives an item that is not an intervention after all (a drug, a
-    # vital sign reading); not one of CATEGORIES, so parse() discards it, without an error.
+    # The entity the model gives an item that is not an intervention after all (a drug, a
+    # vital sign reading); not one of ENTITIES, so parse() discards it, without an error.
     NOT_AN_INTERVENTION: ClassVar[str] = "not_an_intervention"
 
     entity: str
-    category: str
-    details: Optional[str] = None
+    value: Optional[str] = None
+    findings: Optional[str] = None
     quotes: list[Quote]
 
     def __post_init__(self) -> None:
-        if not self.entity.strip():
-            raise ValidationError("'entity' is missing")
-        # The model often writes the name as an identifier, usually its category's
-        # ("mechanical_ventilation"); store it as words.
-        self.entity = re.sub(r"\s+", " ", self.entity.replace("_", " ")).strip()
-        self.category = _category_name(self.category)
-        if self.category not in self.CATEGORIES:
-            raise ValidationError(f"category {self.category!r} is not one of {', '.join(self.CATEGORIES)}")
+        self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
+        if self.entity not in self.ENTITIES:
+            raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
         _check_quotes(self)
 
     @classmethod
@@ -785,17 +819,31 @@ def _check_route(obj: Any) -> None:
 
 @dataclass(kw_only=True)
 class Medication:
-    """A new administration: a bolus "given" or an infusion "started", as named in the transcript
-    (entity, "ket"), its generic name (standard_name, "ketamine"), and its dose, rate and route
-    when stated. type follows from the action. A bolus has no rate. The routes must match
-    medication_routes in prompts/_shared.yaml."""
+    """A new administration: a bolus "given" or an infusion "started", the medication (entity,
+    one of ENTITIES: "ketamine" for "ket"), and its dose, rate and route when stated. type
+    follows from the action. A bolus has no rate. The ENTITIES must match medications.entities,
+    and the routes medication_routes, in prompts/_shared.yaml."""
 
     ACTIONS: ClassVar[dict[str, str]] = {"given": "bolus", "started": "infusion"}
     ROUTES: ClassVar[dict[str, tuple[str, ...]]] = ROUTES
+    ENTITIES: ClassVar[tuple[str, ...]] = (
+        "epinephrine", "atropine", "adenosine", "amiodarone", "diltiazem", "isoproterenol",
+        "metoprolol", "labetalol", "nitroglycerin", "furosemide", "norepinephrine", "phenylephrine",
+        "vasopressin", "acetylsalicylic_acid", "clopidogrel", "ticagrelor", "heparin", "enoxaparin",
+        "tenecteplase", "tranexamic_acid", "fibrinogen_concentrate",
+        "prothrombin_complex_concentrate", "vitamin_k", "fentanyl", "morphine", "ketamine",
+        "midazolam", "propofol", "haloperidol", "rocuronium", "succinylcholine", "lidocaine",
+        "bupivacaine_with_epinephrine", "salbutamol", "ipratropium", "glycopyrrolate", "naloxone",
+        "lipid_emulsion", "insulin", "dextrose_50", "octreotide", "calcium_chloride",
+        "calcium_gluconate", "magnesium_sulfate", "sodium_bicarbonate", "potassium_chloride",
+        "hypertonic_saline", "levetiracetam", "ondansetron", "dimenhydrinate", "metoclopramide",
+        "diphenhydramine", "loperamide", "dexamethasone", "methylprednisolone", "ceftriaxone",
+        "oxytocin", "misoprostol", "carboprost", "indomethacin", "normal_saline", "ringers_lactate",
+        "dextrose_5_in_water", "sterile_water",
+    )
 
     action: str
     entity: str
-    standard_name: str
     type: Optional[str] = None  # set from the action
     dose: Optional[Number] = None
     dose_unit: Optional[str] = None
@@ -809,9 +857,9 @@ class Medication:
         if self.action not in self.ACTIONS:
             raise ValidationError(f"action {self.action!r} is not one of {', '.join(self.ACTIONS)}")
         self.type = self.ACTIONS[self.action]
-        for name in ("entity", "standard_name"):
-            if not getattr(self, name).strip():
-                raise ValidationError(f"{name!r} is missing")
+        self.entity = re.sub(r"[\s-]+", "_", self.entity.strip().lower())
+        if self.entity not in self.ENTITIES:
+            raise ValidationError(f"entity {self.entity!r} is not one of {', '.join(self.ENTITIES)}")
         _check_range(self, "dose", 0)
         _check_range(self, "rate", 0)
         if self.type == "bolus" and self.rate is not None:
@@ -885,11 +933,12 @@ def merge_medications(records: list[dict]) -> list[dict]:
     """Each administration's current state, from the medications log (records of actions, each new
     administration with its "id"), in the order they were given or started:
 
-        {"id", "type", "entity", "standard_name", "dose", "dose_unit", "rate", "rate_unit",
-         "route", "status" ("given", "running" or "stopped"), "codes": {...},
-         "events": [{"segment", "action", "time", <what it set>}], "quotes": [...]}
+        {"id", "type", "entity", "dose", "dose_unit", "rate", "rate_unit", "route",
+         "status" ("given", "running" or "stopped"), "codes": {...},
+         "events": [{"segment", "action", "time", <what it set>, "quotes": [...]}]}
 
-    Fields never stated are None. An update to an id that doesn't exist is skipped.
+    Each event is one action, with its own quotes; its time is its earliest quote's. Fields
+    never stated are None. An update to an id that doesn't exist is skipped.
     """
     admins: dict[Any, dict[str, Any]] = {}
     for record in records:
@@ -898,15 +947,14 @@ def merge_medications(records: list[dict]) -> list[dict]:
             quotes = it.get("quotes") or []
             time = min((q["time"] for q in quotes if isinstance(q, dict) and q.get("time") is not None), default=None)
             stated = {f: it[f] for f in MedicationUpdate.DETAILS if it.get(f) is not None}
-            event = {"segment": record.get("segment"), "action": action, "time": time, **stated}
+            event = {"segment": record.get("segment"), "action": action, "time": time, **stated, "quotes": quotes}
             admin: Optional[dict[str, Any]]
             if action in Medication.ACTIONS:
                 admin = {"id": it.get("id"), "type": Medication.ACTIONS[action],
-                         "entity": it.get("entity"), "standard_name": it.get("standard_name"),
-                         **{f: it.get(f) for f in MedicationUpdate.DETAILS},
+                         "entity": it.get("entity"), **{f: it.get(f) for f in MedicationUpdate.DETAILS},
                          "status": "given" if action == "given" else "running",
                          "codes": {k: it[k] for k in ("atc", "rxnorm") if k in it},
-                         "events": [], "quotes": []}
+                         "events": []}
                 admins[admin["id"]] = admin
             else:
                 admin = admins.get(it.get("ref"))
@@ -916,8 +964,185 @@ def merge_medications(records: list[dict]) -> list[dict]:
                 if action == "stopped":
                     admin["status"] = "stopped"
             admin["events"].append(event)
-            admin["quotes"].extend(quotes)
     return list(admins.values())
+
+
+# Other spellings of a demographic's unit, taken as it when merging ("70 lbs" is "70 lb").
+DEMOGRAPHIC_UNITS: dict[str, str] = {"lbs": "lb", "pound": "lb", "pounds": "lb", "kgs": "kg", "kilo": "kg", "kilos": "kg",
+                                   "kilogram": "kg", "kilograms": "kg", "year": "years", "yrs": "years", "yr": "years",
+                                   "y": "years", "month": "months", "mo": "months", "day": "days",
+                                   "centimeters": "cm", "centimetres": "cm", "inch": "in", "inches": "in",
+                                   "foot": "ft", "feet": "ft"}
+
+
+def merge_demographics(records: list[dict]) -> list[dict]:
+    """Each demographic the demographics log states, with the value most of its statements give
+    and how much they agree, in field order (age, sex, weight, height):
+
+        {"entity", "value", "unit", "support", "total", "agreement",
+         "segments": [...], "quotes": [...], "alternatives": [{"value", "unit", "support", "segments"}]}
+
+    Each segment that states a demographic is one vote for its value (a record holds at most one
+    item per demographic). The value with the most votes wins, and a tie goes to the value stated
+    last; support is its votes, total all the demographic's votes, agreement support / total.
+    segments and quotes are the winning value's, in order; alternatives are the other values,
+    most votes first. A number's unit is part of its value ("70 kg" and "70 lb" differ), but a
+    statement without a unit counts for the same number with a unit (and age's unit is "years"
+    when not stated); units are lowercase, other spellings taken as one (DEMOGRAPHIC_UNITS: "lbs"
+    is "lb"). Sex has no unit.
+    """
+    votes: dict[str, list[tuple[Any, Optional[str], Any, list]]] = {}  # entity: [(value, unit, segment, quotes)]
+    for record in records:
+        for it in record.get("extractions") or []:
+            entity = it.get("entity")
+            if entity not in DEMOGRAPHICS or it.get("value") is None:
+                continue
+            unit = (it.get("unit") or "").strip().lower() or ("years" if entity == "age" else None)
+            unit = DEMOGRAPHIC_UNITS.get(unit, unit) if unit else unit
+            votes.setdefault(entity, []).append((it["value"], unit, record.get("segment"), it.get("quotes") or []))
+
+    merged = []
+    for entity in DEMOGRAPHICS:
+        if entity not in votes:
+            continue
+        # Groups by (value, unit), a unitless statement joining a group of the same value with one.
+        groups: dict[tuple[Any, Optional[str]], dict[str, Any]] = {}
+        for value, unit, segment, quotes in votes[entity]:
+            if unit is not None:
+                groups.setdefault((value, unit), {"value": value, "unit": unit, "segments": [], "quotes": [], "last": -1})
+        for i, (value, unit, segment, quotes) in enumerate(votes[entity]):
+            key = (value, unit)
+            if unit is None:
+                key = next((k for k in groups if k[0] == value and k[1] is not None), key)
+            group = groups.setdefault(key, {"value": value, "unit": unit, "segments": [], "quotes": [], "last": -1})
+            group["segments"].append(segment)
+            group["quotes"].extend(quotes)
+            group["last"] = i
+        ranked = sorted(groups.values(), key=lambda g: (len(g["segments"]), g["last"]), reverse=True)
+        best, total = ranked[0], len(votes[entity])
+        merged.append({
+            "entity": entity, "value": best["value"], "unit": best["unit"],
+            "support": len(best["segments"]), "total": total,
+            "agreement": round(len(best["segments"]) / total, 2),
+            "segments": best["segments"], "quotes": best["quotes"],
+            "alternatives": [{"value": g["value"], "unit": g["unit"], "support": len(g["segments"]),
+                              "segments": g["segments"]} for g in ranked[1:]],
+        })
+    return merged
+
+
+def merge_mechanism(records: list[dict]) -> dict:
+    """The mechanism of injury as a whole, from its log (one item per segment that states it), or
+    {} when none is stated:
+
+        {"entity", "cause", "details", "support", "total", "agreement",
+         "segments": [...], "quotes": [...], "alternatives": [{"cause", "support", "segments"}]}
+
+    The entity and the cause are each the one most segments give, a tie going to the one stated
+    last; support is the segments giving that cause, total all the segments, agreement
+    support / total, and alternatives the other causes, most segments first. Each item describes
+    the whole mechanism so far, so details are the latest item's. segments and quotes are those of
+    the items with the cause, in order.
+    """
+    items = [(record.get("segment"), it) for record in records for it in record.get("extractions") or []
+             if it.get("cause")]
+    if not items:
+        return {}
+
+    def ranked(field: str) -> list[tuple[Any, list]]:
+        """The values of field, most segments first, a tie to the one stated last: (value, segments)."""
+        segments: dict[Any, list] = {}
+        last: dict[Any, int] = {}
+        for i, (segment, it) in enumerate(items):
+            segments.setdefault(it.get(field), []).append(segment)
+            last[it.get(field)] = i
+        return sorted(segments.items(), key=lambda kv: (len(kv[1]), last[kv[0]]), reverse=True)
+
+    causes = ranked("cause")
+    cause, segments = causes[0]
+    return {
+        "entity": ranked("entity")[0][0], "cause": cause, "details": items[-1][1].get("details"),
+        "support": len(segments), "total": len(items), "agreement": round(len(segments) / len(items), 2),
+        "segments": segments,
+        "quotes": [q for _, it in items if it.get("cause") == cause for q in it.get("quotes") or []],
+        "alternatives": [{"cause": c, "support": len(s), "segments": s} for c, s in causes[1:]],
+    }
+
+
+# Words that say nothing of which history item a value is ("takes metformin" and "metformin",
+# "history of hypertension" and "hypertension", "allergic to penicillin" and "penicillin allergy").
+HISTORY_STOP_WORDS = frozenset(
+    "a an the of and or with in on at to for from per by as is was are be been has have had "
+    "takes take taking taken took uses use using used history hx patient pt prior past previous "
+    "known allergic allergy allergies".split())
+HISTORY_SUFFIXES = ("ness", "ing", "ed", "es", "s")
+
+
+def history_words(value: Any) -> frozenset[str]:
+    """The words of a history value that say which item it is (without HISTORY_STOP_WORDS), each
+    without the first of HISTORY_SUFFIXES it ends in (keeping at least 4 letters) and a final "e"
+    ("seizures" and "seizure")."""
+    def stem(w: str) -> str:
+        for suffix in HISTORY_SUFFIXES:
+            if w.endswith(suffix) and len(w) - len(suffix) >= 4:
+                w = w[:-len(suffix)]
+                break
+        return w[:-1] if w.endswith("e") and len(w) > 4 else w
+    return frozenset(stem(w) for w in re.findall(r"[a-z0-9]+", str(value or "").lower())
+                     if w not in HISTORY_STOP_WORDS)
+
+
+def same_history(a: frozenset[str], b: frozenset[str]) -> bool:
+    """Whether two values' history_words name the same item: one's words are all in the other's
+    ("diabetes" and "insulin-dependent diabetes", "metformin" and "metformin 500 mg twice
+    daily"). A partial overlap is not enough: "type 1 diabetes" and "type 2 diabetes", or
+    "takes lisinopril, may have missed this morning's dose" and the same of atorvastatin, are
+    different items. (A qualifier that makes another disease, "pulmonary hypertension" for
+    "hypertension", is still taken as the same.)"""
+    if not (a and b):
+        return a == b
+    return a <= b or b <= a
+
+
+def merge_medical_history(records: list[dict]) -> list[dict]:
+    """The patient's medical history as a whole, from its log: each item once, however many
+    segments state it, in the order first stated:
+
+        {"entity", "member", "value", "support", "segments": [...], "quotes": [...]}
+
+    Items of the same kind (entity) and member are the same item when their values name the same
+    thing (same_history, against the value that first stated the item, so a plain "diabetes"
+    joins "type 1 diabetes" but doesn't then bring "type 2 diabetes" with it). Its value
+    is the fullest of them (the most history_words, a tie going to the one stated last); support
+    is the segments that state it, segments those segments and quotes all its quotes, in order.
+    There is no vote: history is a set of separate facts, usually stated once, and one statement
+    is no less true for not being repeated.
+    """
+    groups: list[dict] = []
+    for record in records:
+        segment = record.get("segment")
+        for it in record.get("extractions") or []:
+            if not it.get("value"):
+                continue
+            entity, member = it.get("entity"), it.get("member") or "patient"
+            ws = history_words(it["value"])
+            group = next((g for g in groups if (g["entity"], g["member"]) == (entity, member)
+                          and same_history(g["words"][0], ws)), None)
+            if group is None:
+                group = {"entity": entity, "member": member, "words": [], "values": [],
+                         "segments": [], "quotes": []}
+                groups.append(group)
+            group["words"].append(ws)
+            group["values"].append(it["value"])
+            if segment not in group["segments"]:
+                group["segments"].append(segment)
+            group["quotes"] += it.get("quotes") or []
+    out = []
+    for g in groups:
+        value = max(reversed(g["values"]), key=lambda v: len(history_words(v)))
+        out.append({"entity": g["entity"], "member": g["member"], "value": value,
+                    "support": len(g["segments"]), "segments": g["segments"], "quotes": g["quotes"]})
+    return out
 
 
 # --- per category ----------------------------------------------------------------------------
@@ -928,8 +1153,11 @@ ENTITIES: dict[str, tuple[str, ...]] = {
     "vital_signs": tuple(VITAL_SIGNS),
     "medical_history": MedicalHistory.ENTITIES,
     "patient_condition": PatientCondition.ENTITIES,
+    "interventions": Intervention.ENTITIES,
+    "mechanism_of_injury": MechanismOfInjury.ENTITIES,
+    "medications": Medication.ENTITIES,
 }
-CATEGORIES = (*ENTITIES, "mechanism_of_injury", "interventions", "medications")
+CATEGORIES = tuple(ENTITIES)
 
 
 def _parse_item(classes: dict[str, Any], d: Any, time_of: Optional[TimeOf] = None) -> Any:
@@ -972,7 +1200,7 @@ def _parse(category: str, reply: Any, time_of: Optional[TimeOf]) -> tuple[Any, l
             elif category == "mechanism_of_injury":
                 items.append(MechanismOfInjury.from_dict(d, time_of))
             elif category == "interventions":
-                if isinstance(d, dict) and _category_name(d.get("category")) == Intervention.NOT_AN_INTERVENTION:
+                if isinstance(d, dict) and _entity_name(d) == Intervention.NOT_AN_INTERVENTION:
                     continue  # the model's own "this isn't an intervention": discarded, not an error
                 items.append(Intervention.from_dict(d, time_of))
             elif category == "medications":
@@ -997,14 +1225,3 @@ def validate(category: str, reply: Any, time_of: Optional[TimeOf] = None) -> tup
     if category == "demographics":
         return obj.to_list(), errors
     return [it.to_dict() for it in obj], errors
-
-
-def is_complete(category: str, state: Any) -> bool:
-    """Whether a category's state (its JSON) is done, so its extraction call can be skipped.
-    Only demographics and mechanism_of_injury ever are."""
-    if category not in ("demographics", "mechanism_of_injury"):
-        return False
-    obj, _ = parse(category, state)
-    if category == "demographics":
-        return obj.complete
-    return bool(obj)  # a mechanism of injury is stated

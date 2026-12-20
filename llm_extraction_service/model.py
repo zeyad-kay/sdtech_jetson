@@ -161,34 +161,24 @@ class QwenExtractor(LLMModel):
     Every category is validated against its dataclass in schema.py: an item that doesn't fit,
     or a quote not found in the segment, is dropped and logged, and each quote is a
     {"text", "time"} object, its time found by matching it to the segment's words
-    (never taken from the model). Once demographics or mechanism_of_injury is
-    complete over all its records (schema.is_complete), and then QUIET_SEGMENTS
-    segments in a row add nothing to it, its flag in CATEGORIES turns False and its
-    prompt is no longer run for the rest of the session; the quiet segments leave
-    room for a correction of what was just stated.
+    (never taken from the model). Every category's prompt is run on every segment.
     """
 
-    # Each category, in order, and whether it is still being extracted: all start True, and one
-    # turns False once it is complete and QUIET_SEGMENTS segments have added nothing to it since.
-    # Each session works on its own copy (self._extracting, set by start()), so every session starts here.
-    CATEGORIES = {
-        "medications": True,
-        "interventions": True,
-        "vital_signs": True,
-        "mechanism_of_injury": True,
-        "demographics": True,
-        "medical_history": True,
-        "patient_condition": True,
-    }
-    # Segments in a row that must add nothing to a complete category before its calls stop.
-    QUIET_SEGMENTS = 2
+    # Each category, in the order its prompt is run on a segment.
+    CATEGORIES = (
+        "medications",
+        "interventions",
+        "vital_signs",
+        "mechanism_of_injury",
+        "demographics",
+        "medical_history",
+        "patient_condition",
+    )
     # Categories checked against their dataclass in schema.py.
     VALIDATED = set(schema.CATEGORIES)
     # Fields the code adds after the model replies; left out of the earlier records the model is
-    # fed, so they look like what it reports. standard_name is too, except for medications and
-    # patient_condition, where the model reports it (elsewhere schema.py fills it in).
+    # fed, so they look like what it reports.
     STATE_OMIT = ("time", "times", "atc", "icd10pcs", "rxnorm")
-    REPORTS_STANDARD_NAME = {"medications", "patient_condition"}
 
     def __init__(
         self,
@@ -204,8 +194,7 @@ class QwenExtractor(LLMModel):
         """prompt_path is a directory with exactly one prompt per category,
         <category>.txt; a file named after no category, or a category with no
         file, is an error. link attaches ATC (and with rxnav, RxNorm via the
-        network) codes to medications and ICD-10-PCS codes to interventions,
-        using the embedding index in index_dir; the dashboard names
+        network) codes to medications, using the embedding index in index_dir; the dashboard names
         medications by their ATC concept when linked.
         """
         super().__init__(model_id, prompt_path, max_new_tokens, dtype)
@@ -261,39 +250,35 @@ class QwenExtractor(LLMModel):
         {<category>_entities}      the entities, comma-separated (e.g. {vital_signs_entities})
         {<category>_entity_list}   one "- <entity>: <description>" line each, from the
                                    category's entities in _shared.yaml, which must be exactly
-                                   the schema's (a mismatch is an error)
+                                   the schema's (a mismatch is an error); for interventions,
+                                   its categories (the prompt itself adds not_an_intervention);
+                                   for medications, the medications it accepts
 
-        and, from intervention_categories in _shared.yaml, which must be exactly
-        schema.Intervention.CATEGORIES:
-
-        {intervention_list}        one "- <category>: <definition>" line each, then the
-                                   not_an_intervention category (its definition in _shared.yaml)
-        {intervention_categories}  the categories, comma-separated, underscores shown as spaces
+        {intervention_categories}  the intervention categories, comma-separated, underscores
+                                   shown as spaces
 
         and, from medication_routes in _shared.yaml, which must be exactly the routes of
-        schema.Medication.ROUTES:
+        schema.Medication.ROUTES, and from mechanism_of_injury.causes, which must be exactly
+        schema.MechanismOfInjury.CAUSES:
 
         {medication_route_list}    one "- <route>: <description>" line each
+        {mechanism_of_injury_cause_list}  one "- <cause>: <description>" line each
         """
         fragments = {}
-        categories = shared.get("intervention_categories") or {}
-        if set(categories) != set(schema.Intervention.CATEGORIES):
-            raise ValueError("_shared.yaml intervention_categories must be exactly schema.Intervention.CATEGORIES: "
-                             f"missing {sorted(set(schema.Intervention.CATEGORIES) - set(categories))}, "
-                             f"unknown {sorted(set(categories) - set(schema.Intervention.CATEGORIES))}")
-        order = schema.Intervention.CATEGORIES
-        not_one = shared.get(schema.Intervention.NOT_AN_INTERVENTION)
-        if not not_one:
-            raise ValueError(f"_shared.yaml has no {schema.Intervention.NOT_AN_INTERVENTION} definition")
-        fragments["intervention_list"] = "\n".join(
-            [f"- {c}: {categories[c]}" for c in order] + [f"- {schema.Intervention.NOT_AN_INTERVENTION}: {not_one}"])
-        fragments["intervention_categories"] = ", ".join(c.replace("_", " ") for c in order)
+        fragments["intervention_categories"] = ", ".join(c.replace("_", " ") for c in schema.Intervention.ENTITIES)
         routes = shared.get("medication_routes") or {}
         if set(routes) != set(schema.Medication.ROUTES):
             raise ValueError("_shared.yaml medication_routes must be exactly schema.Medication.ROUTES: "
                              f"missing {sorted(set(schema.Medication.ROUTES) - set(routes))}, "
                              f"unknown {sorted(set(routes) - set(schema.Medication.ROUTES))}")
         fragments["medication_route_list"] = "\n".join(f"- {r}: {routes[r]}" for r in schema.Medication.ROUTES)
+        causes = (shared.get("mechanism_of_injury") or {}).get("causes") or {}
+        if set(causes) != set(schema.MechanismOfInjury.CAUSES):
+            raise ValueError("_shared.yaml mechanism_of_injury.causes must be exactly schema.MechanismOfInjury.CAUSES: "
+                             f"missing {sorted(set(schema.MechanismOfInjury.CAUSES) - set(causes))}, "
+                             f"unknown {sorted(set(causes) - set(schema.MechanismOfInjury.CAUSES))}")
+        fragments["mechanism_of_injury_cause_list"] = "\n".join(
+            f"- {c}: {causes[c]}" for c in schema.MechanismOfInjury.CAUSES)
         for c, entities in schema.ENTITIES.items():
             fragments[f"{c}_entities"] = ", ".join(entities)
             described = (shared.get(c) or {}).get("entities")
@@ -380,9 +365,7 @@ class QwenExtractor(LLMModel):
         and stay empty); by default every category in CATEGORIES is extracted.
 
         extractions ({category: records}, as predict() returns them) carries on a session from
-        the records an earlier run extracted; a category it leaves out starts empty. The
-        categories are all extracted again: a complete one turns off once QUIET_SEGMENTS more
-        segments add nothing to it.
+        the records an earlier run extracted; a category it leaves out starts empty.
         """
         if categories is not None:
             categories = set(categories)
@@ -391,8 +374,7 @@ class QwenExtractor(LLMModel):
                 raise ValueError(f"unknown categories: {', '.join(unknown)} (known: {', '.join(self.CATEGORIES)})")
         self._parse_failures = 0
         self._validation_errors = 0
-        self._extracting = {c: on and (categories is None or c in categories) for c, on in self.CATEGORIES.items()}
-        self._quiet = {c: 0 for c in self.CATEGORIES}  # segments in a row that added nothing to c
+        self._extracting = [c for c in self.CATEGORIES if categories is None or c in categories]
         self._extractions = {c: list((extractions or {}).get(c) or []) for c in self.CATEGORIES}
 
     def predict(self, segment: dict) -> dict[str, Any]:
@@ -401,14 +383,20 @@ class QwenExtractor(LLMModel):
         segment is one entry of the ASR service's segments.json: {"segment_id", "start",
         "end", "text": [{"word", "start", "end"}]}; segments must come in order, each once.
         The result is {"segment", "start", "end", <category>: [...], ...,
-        "medication_administrations": [...]}: the segment's id and times, every category's
-        records so far (a copy), and the current state of each medication administration
-        (schema.merge_medications).
+        "medication_administrations": [...], "aggregate_demographics": [...]}: the segment's id
+        and times, every category's records so far (a copy), the current state of each medication
+        administration (schema.merge_medications), each demographic's value with how much its
+        statements agree (schema.merge_demographics), the mechanism of injury as a whole
+        (schema.merge_mechanism; {} until one is stated), and the medical history with each item
+        once (schema.merge_medical_history).
         """
         self._extractions = self._predict(segment, self._extractions)
         return {"segment": segment.get("segment_id"), "start": segment.get("start"),
                 "end": segment.get("end"), **copy.deepcopy(self._extractions),
-                "medication_administrations": schema.merge_medications(self._extractions["medications"])}
+                "medication_administrations": schema.merge_medications(self._extractions["medications"]),
+                "aggregate_demographics": schema.merge_demographics(self._extractions["demographics"]),
+                "aggregate_mechanism_of_injury": schema.merge_mechanism(self._extractions["mechanism_of_injury"]),
+                "aggregate_medical_history": schema.merge_medical_history(self._extractions["medical_history"])}
 
     def stop(self) -> None:
         """Ends the session, dropping its extractions; parse_failures and validation_errors keep its counts."""
@@ -428,10 +416,7 @@ class QwenExtractor(LLMModel):
         segment_id = segment.get("segment_id")
         time_of = self._quote_timer(words)
         new = {c: list(records) for c, records in previous_extractions.items()}
-        answered = set()  # categories the model gave a readable reply for
-        for c, extracting in self._extracting.items():
-            if not extracting:
-                continue  # done: demographics or mechanism_of_injury
+        for c in self._extracting:
             obj = self._parse_model_output(self._llm_call([
                 {"role": "system", "content": self._prompts[c]},
                 {"role": "user", "content": self._user_message(transcript, previous_extractions[c], c)},
@@ -442,7 +427,6 @@ class QwenExtractor(LLMModel):
             if not isinstance(items, list):
                 self._parse_failures += 1  # no JSON, or no list of extractions in it
                 continue
-            answered.add(c)
             if c in self.VALIDATED:
                 items = self._validate(c, items, time_of, segment_id)
             if c == "medications":
@@ -451,39 +435,20 @@ class QwenExtractor(LLMModel):
                 if self._linker is not None:
                     self._link(c, items)
                 new[c].append({"segment": segment_id, "extractions": items})
-
-        for c in answered:
-            self._update_quiet(c, new[c], added=len(new[c]) > len(previous_extractions[c]),
-                               segment_id=segment_id)
         return new
 
-    def _update_quiet(self, category: str, records: list[dict], added: bool, segment_id: Any) -> None:
-        """Counts the segments in a row that added nothing to a complete category, and turns the
-        category off once there are QUIET_SEGMENTS of them. A segment that adds a record, or
-        a category that isn't complete, restarts the count. Only segments the model gave a
-        readable reply for are counted."""
-        all_items = [it for record in records for it in record["extractions"]]
-        if added or not schema.is_complete(category, all_items):
-            self._quiet[category] = 0
-            return
-        self._quiet[category] += 1
-        if self._quiet[category] >= self.QUIET_SEGMENTS:
-            self._extracting[category] = False
-            log.info("segment %s: %s is complete and %d segments added nothing; no more calls for it",
-                     segment_id, category, self._quiet[category])
-
     def _resolve_medications(self, items: list[dict], records: list[dict], segment_id: Any) -> list[dict]:
-        """Gives each new administration its id ("<standard name>-<n>", n counting that medication's
+        """Gives each new administration its id ("<entity>-<n>", n counting that medication's
         administrations from 1), and keeps an update only when its ref names an administration
         already extracted, an infusion for rate_changed and stopped; others are dropped and logged."""
         admins = {a["id"]: a for a in schema.merge_medications(records)}
         counts: dict[str, int] = {}
         for a in admins.values():
-            counts[a["standard_name"].lower()] = counts.get(a["standard_name"].lower(), 0) + 1
+            counts[a["entity"].lower()] = counts.get(a["entity"].lower(), 0) + 1
         kept: list[dict] = []
         for it in items:
             if it["action"] in schema.Medication.ACTIONS:
-                name = it["standard_name"].lower()
+                name = it["entity"].lower()
                 counts[name] = counts.get(name, 0) + 1
                 kept.append({"id": f"{re.sub(r'[^a-z0-9]+', '-', name).strip('-')}-{counts[name]}", **it})
                 continue
@@ -524,14 +489,13 @@ class QwenExtractor(LLMModel):
         Both go in the user message, so the system prompt stays the same for every call.
         """
         def strip(it: dict) -> dict:
-            omit = self.STATE_OMIT + (() if category in self.REPORTS_STANDARD_NAME else ("standard_name",))
-            out = {k: v for k, v in it.items() if k not in omit}
+            out = {k: v for k, v in it.items() if k not in self.STATE_OMIT}
             if isinstance(out.get("quotes"), list):
                 out["quotes"] = [q.get("text") if isinstance(q, dict) else q for q in out["quotes"]]
             return out
 
         if category == "medications":
-            keep = ("id", "type", "entity", "standard_name", *schema.MedicationUpdate.DETAILS, "status")
+            keep = ("id", "type", "entity", *schema.MedicationUpdate.DETAILS, "status")
             earlier = [{k: a[k] for k in keep if a.get(k) is not None} for a in schema.merge_medications(records)]
         else:
             earlier = [{"segment": r.get("segment"),
@@ -541,11 +505,11 @@ class QwenExtractor(LLMModel):
                 f"TRANSCRIPT OF THE NEW SEGMENT:\n{transcript}")
 
     def _link(self, category: str, items: list[dict]) -> None:
-        """Attach codes to new medication (ATC, and RxNorm with rxnav) and intervention
-        (ICD-10-PCS) items, keyed on the entity name (cached per name)."""
-        system = {"medications": "atc", "interventions": "icd10pcs"}.get(category)
-        if system is None:
+        """Attach codes to new medication items (ATC, and RxNorm with rxnav), keyed on the entity
+        name (cached per name). Interventions aren't linked: their entity is only a category."""
+        if category != "medications":
             return
+        system = "atc"
         linker = self._linker
         assert linker is not None  # called only with link
 
@@ -558,9 +522,10 @@ class QwenExtractor(LLMModel):
         for item in items:
             if not isinstance(item, dict):
                 continue
-            name = item.get("standard_name") or item.get("entity")  # "ketamine" links better than "ket"
+            name = item.get("entity")  # a medication's generic name: "ketamine" links better than "ket"
             if not name:
                 continue  # a medication update: its administration has the codes
+            name = name.replace("_", " ")  # "tranexamic_acid" -> "tranexamic acid"
             item[system] = cached(name, system, lambda n: linker.link(n, system))
-            if category == "medications" and self._rxnav is not None:
+            if self._rxnav is not None:
                 item["rxnorm"] = cached(name, "rxnorm", self._rxnav)

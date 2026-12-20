@@ -14,15 +14,20 @@ For each reading, report:
 - verbal: {verbal}
 - motor: {motor}
 - unit: {unit}
+- timing: {timing}
 - quotes: {quotes}
 
 {extraction_rules}
 - Each reading the new segment states is an item, even for a vital sign already extracted. A reading said again within the new segment (read back, or asked about) is the same item, with each of its quotes.
 - A target or limit ("keep the MAP above 65") is not a reading.
+- A reading the new segment says was taken before now, as at a handover ("initially", "on arrival", "was", "improved from"), is an item with timing "earlier", even when it was already extracted; one being read out now has no timing.
 
 Return only a JSON object of the form {"extractions": [...]}, one item in the list for each reading you report, in order of occurrence, and nothing else.
 
 For example, if the new segment says "BP 146 over 101, MAP 118. Heart rate 111, sats 100. GCS 9, E2 V3 M4", return:
 {"extractions": [{"entity": "blood_pressure", "systolic": 146, "diastolic": 101, "quotes": ["BP 146 over 101"]}, {"entity": "map", "value": 118, "quotes": ["MAP 118"]}, {"entity": "heart_rate", "value": 111, "quotes": ["Heart rate 111"]}, {"entity": "saturation", "value": 100, "quotes": ["sats 100"]}, {"entity": "gcs", "value": 9, "eye": 2, "verbal": 3, "motor": 4, "quotes": ["GCS 9, E2 V3 M4"]}]}
+
+If the new segment says "Initial GCS was 8. Sats improved from 91% to 99%, pulse is 84", return:
+{"extractions": [{"entity": "gcs", "value": 8, "timing": "earlier", "quotes": ["Initial GCS was 8."]}, {"entity": "saturation", "value": 91, "timing": "earlier", "quotes": ["Sats improved from 91% to 99%"]}, {"entity": "saturation", "value": 99, "quotes": ["Sats improved from 91% to 99%"]}, {"entity": "heart_rate", "value": 84, "quotes": ["pulse is 84"]}]}
 
 Return {"extractions": []} when the new segment states no new vital sign reading.

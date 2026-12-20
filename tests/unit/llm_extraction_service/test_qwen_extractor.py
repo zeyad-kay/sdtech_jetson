@@ -43,16 +43,20 @@ def segment(n: int, text: str = "patient has high blood pressure") -> dict:
     return {"segment_id": n, "start": n * 10.0, "end": n * 10.0 + len(words), "text": words}
 
 
-HISTORY = json.dumps({"extractions": [{"entity": "patient_history", "quotes": ["high blood pressure"]}]})
+HISTORY = json.dumps({"extractions": [{"entity": "baseline_condition", "value": "hypertension", "quotes": ["high blood pressure"]}]})
 
 
 def test_predict_returns_every_category_for_the_segment(extractor: QwenExtractor) -> None:
     extractor._llm_call = Replies(extractor)  # type: ignore[method-assign]
     record = extractor.predict(segment(1))
     assert record["segment"] == 1 and record["start"] == 10.0 and record["end"] == 15.0
-    assert set(record) == {"segment", "start", "end", "medication_administrations", *QwenExtractor.CATEGORIES}
+    assert set(record) == {"segment", "start", "end", "medication_administrations", "aggregate_demographics",
+                           "aggregate_mechanism_of_injury", "aggregate_medical_history", *QwenExtractor.CATEGORIES}
     assert all(record[c] == [] for c in QwenExtractor.CATEGORIES)
     assert record["medication_administrations"] == []
+    assert record["aggregate_demographics"] == []
+    assert record["aggregate_mechanism_of_injury"] == {}
+    assert record["aggregate_medical_history"] == []
 
 
 def test_records_accumulate_across_predictions(extractor: QwenExtractor) -> None:

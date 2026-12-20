@@ -35,26 +35,22 @@ def word_tokens(words: list[dict]) -> list[tuple[str, int]]:
     return tokens
 
 
-def quote_time(quote: str, tokens: list[tuple[str, int]], words: list[dict],
-               threshold: float = 0.5) -> Optional[float]:
-    """Start time of the run of words that best matches the quote, or None if nothing is close.
+def quote_time(quote: str, tokens: list[tuple[str, int]], words: list[dict]) -> Optional[float]:
+    """Start time of the quote in the words, or None if it isn't there word for word.
 
-    tokens is word_tokens(words). Slides a quote-sized window over the tokens and scores
-    each by word overlap (Jaccard); the best window must score at least threshold.
+    tokens is word_tokens(words). The quote must be one continuous run of the words, in order,
+    with nothing changed, added or left out in between; only case and punctuation are ignored
+    (normalize). It may be any part of the words ("fell off a ladder" of "He fell off a ladder
+    about three metres"). When it occurs more than once, the first is taken.
     """
     q = normalize(quote).split()
-    if not q or not tokens:
+    if not q:
         return None
-    qset = set(q)
-    best, best_score = None, 0.0
-    for i in range(max(1, len(tokens) - len(q) + 1)):
-        window = {t for t, _ in tokens[i:i + len(q)]}
-        score = len(window & qset) / len(window | qset)
-        if score > best_score:
-            best, best_score = i, score
-    if best is None or best_score < threshold:
-        return None
-    return words[tokens[best][1]].get("start")
+    t = [tok for tok, _ in tokens]
+    for i in range(len(t) - len(q) + 1):
+        if t[i:i + len(q)] == q:
+            return words[tokens[i][1]].get("start")
+    return None
 
 
 def as_list(value: Any) -> list:

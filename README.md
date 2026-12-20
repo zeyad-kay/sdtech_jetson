@@ -93,7 +93,7 @@ uses its default from the service's `config.py`. Restart the affected services a
 | `LLM_EXTRACTION_POLL_INTERVAL` | `0.5` | seconds between checks for new segments |
 | `LLM_EXTRACTION_LINK` | `true` | attach codes to new extracted entities with `cambridgeltl/SapBERT-from-PubMedBERT-fulltext` (`llm_extraction_service/terminology_linker.py`): ATC to medications, ICD-10-PCS to interventions, each `{"code", "name", "match", "score", "codeable", "system"}`. Needs the code index (`*.emb.npy`, `*.codes.json`) in `llm_extraction_service/terminology/index/`, which git ignores (too big for GitHub) and has to be copied in: without it the codes are `null`, and without the directory the service fails at startup. `false` skips linking and doesn't load SapBERT |
 | `LLM_EXTRACTION_DIR` | *(not set: the `llm_extraction_service/` directory)* | the service's directory; the code index is read from `<LLM_EXTRACTION_DIR>/terminology/index` |
-| `LLM_EXTRACTION_PROMPTS_DIR` | *(not set: `<LLM_EXTRACTION_DIR>/prompts`)* | prompts: `separated/<category>.txt` (one prompt per category, named after it: one model call per prompt, given the category's earlier records and the new segment, and returning only what the new segment states; a file named after no category, or a category with no file, fails at startup; the demographics and mechanism of injury calls stop once those are complete and 2 segments in a row added nothing), `_shared.yaml` for the fragments they use (startup fails on a placeholder with no fragment, a `<name>_fields` section named after no prompt, or `intervention_categories`, `medication_routes` or a `<category>.entities` list that doesn't match `schema.py`) |
+| `LLM_EXTRACTION_PROMPTS_DIR` | *(not set: `<LLM_EXTRACTION_DIR>/prompts`)* | prompts: `separated/<category>.txt` (one prompt per category, named after it: one model call per prompt, given the category's earlier records and the new segment, and returning only what the new segment states; a file named after no category, or a category with no file, fails at startup), `_shared.yaml` for the fragments they use (startup fails on a placeholder with no fragment, a `<name>_fields` section named after no prompt, or `intervention_categories`, `medication_routes` or a `<category>.entities` list that doesn't match `schema.py`) |
 
 **Video** (`VIDEO_`)
 
@@ -341,7 +341,7 @@ session (see below).
 |---|---|---|---|
 | `server` | the client's commands and uploads | `audio/audio.aac` (as uploaded) → `audio/audio.pcm` → `audio.mp3`, `video/video.ts` (the uploaded chunks, remuxed) → `video.mp4` (remuxed, not re-encoded) | none (CPU-only) |
 | `asr_service` | `audio/audio.pcm` | `transcript/segments.json` (`[{"segment_id", "start", "end", "text": [{"word", "start", "end", "speaker"}]}, ...]`; `speaker` numbers the session's speakers from 0 in order of arrival, `null` if no one was heard yet, and is there only with `ASR_DIARIZE`). Only closed segments are written, and the file is replaced atomically when one closes, so a reader never sees a segment change or a partial write | `nvidia/nemotron-3.5-asr-streaming-0.6b`, with `nvidia/Nemotron-3-Diarization` |
-| `llm_extraction_service` | `transcript/segments.json` | the ePCR as a log of per-segment records: `extractions/<category>.json` (one file per category: `medications`, `interventions`, `vital_signs`, `mechanism_of_injury`, `demographics`, `medical_history`, `patient_condition` (complaints, mental status, abnormal findings and suspected injuries, each with its clinical name and body site when stated); `[{"segment", "extractions": [...]}, ...]`, a record for each segment that stated something new for the category; each validated against `llm_extraction_service/schema.py`, with each quote a `{"text", "time"}` object; medications are actions on administrations, a bolus given or an infusion started, each with an id, then updated by id: details stated later, a new rate, stopped), `medication_administrations.json` (each administration's current state, merged from those actions) and `progress.json` (the last segment taken in), then `extractions.done` when the session's last segment is in | `Qwen/Qwen3-4B-Instruct-2507`; with `LLM_EXTRACTION_LINK`, `cambridgeltl/SapBERT-from-PubMedBERT-fulltext` for the codes |
+| `llm_extraction_service` | `transcript/segments.json` | the ePCR as a log of per-segment records: `extractions/<category>.json` (one file per category: `medications`, `interventions`, `vital_signs`, `mechanism_of_injury` (a trauma type, a cause from `mechanism_of_injury.causes` in `_shared.yaml`, and the circumstances as `details`), `demographics`, `medical_history`, `patient_condition` (complaints, mental status, abnormal findings and suspected injuries, each with its clinical name and body site when stated); `[{"segment", "extractions": [...]}, ...]`, a record for each segment that stated something new for the category; each validated against `llm_extraction_service/schema.py`, with each quote a `{"text", "time"}` object; medications are actions on administrations, a bolus given or an infusion started, each with an id, then updated by id: details stated later, a new rate, stopped), `medication_administrations.json` (each administration's current state, merged from those actions, with its `events`, one per action, each with its segment, time, what it set and its own quotes), `aggregate_demographics.json` (each demographic's value by majority of the segments that state it, a tie going to the latest, with `support`, `total`, `agreement` and the other values as `alternatives`), `aggregate_mechanism_of_injury.json` (the mechanism as a whole: the entity and cause most segments give, the latest details, with the cause's `support`, `total`, `agreement` and `alternatives`; `{}` until one is stated), `aggregate_medical_history.json` (each history item once: items of the same kind and member whose values name the same thing are merged, keeping the fullest value, all quotes, and the segments that state it as `support` and `segments`) and `progress.json` (the last segment taken in), then `extractions.done` when the session's last segment is in | `Qwen/Qwen3-4B-Instruct-2507`; with `LLM_EXTRACTION_LINK`, `cambridgeltl/SapBERT-from-PubMedBERT-fulltext` for the codes |
 | `video_service` | `video/video.ts` | `video/wounds/*.jpg` and `*.box`, and `video/progress.json` (how far it got) | `facebook/sam3` |
 | `sync_agent` | `extractions/*.json`, `video/wounds/`, the exports, and the done markers (read-only) | nothing on the Jetson: it pushes them to the dashboard | none (CPU-only) |
 | `dashboard` | what the sync agent pushes (it never reads the sessions directory) | `DASHBOARD_DATA_DIR`, and a web page on port 8080 (Flask) | none (CPU-only) |
@@ -368,7 +368,7 @@ off instead of starting over:
 | Service | Carries on from |
 |---|---|
 | `asr_service` | the end of the last segment in `segments.json`: those segments are kept, and the model decodes the audio from there as a new stream. The words of the segment that was still open are transcribed again. With `ASR_DIARIZE`, the diarizer starts over too, so the speakers are numbered again from 0 and a speaker's number may differ from before. |
-| `llm_extraction_service` | the segment after the one `extractions/progress.json` names, with the records in the category files. A complete category that had stopped being prompted is prompted again until it has been quiet for long enough again. |
+| `llm_extraction_service` | the segment after the one `extractions/progress.json` names, with the records in the category files. |
 | `video_service` | the frame after the last one `video/progress.json` counts (`{"frames", "seconds", "saved", "best_score", "best_seconds"}`). The video is decoded from its start again, but the frames before are not segmented. |
 
 To redo the newest session from scratch, delete the service's outputs and its marker.
@@ -441,7 +441,7 @@ Each service's reader and model:
 | Service | Reader: `read()` gives | Model: `predict()` returns |
 |---|---|---|
 | `asr_service` | `PcmReader` (`asr_service/reader.py`): `{"samples", "final"}`, the next chunk the model decodes (`Nemotron.chunk_span`, overlapping the one before), once recorded; the final read is the rest, shorter than a chunk | `Nemotron`: `{"fragments": [(text, seconds)], "seconds"}`; it runs the model's streaming `generate()` on a thread, fed one chunk per `predict()`. With `ASR_DIARIZE`, each fragment is stamped with when it was said (to the encoder frame, 80 ms), and `"turns"` is added, who spoke when in the audio the diarizer scored (`[{"start", "end", "speaker"}]`); `SpeakerSegmentTracker` gives each word the speaker who talks the longest around its first token (from a margin before it to its end: the model emits tokens a little late), or the nearest speaker if no one does, and ends a segment at the first speaker change once it is `ASR_SEGMENT_MIN_LENGTH` long |
-| `llm_extraction_service` | `SegmentReader` (`llm_extraction_service/reader.py`): the next new segment | `QwenExtractor`: `{"segment", "start", "end", <category>: [...], "medication_administrations"}`, every category's records so far |
+| `llm_extraction_service` | `SegmentReader` (`llm_extraction_service/reader.py`): the next new segment | `QwenExtractor`: `{"segment", "start", "end", <category>: [...], "medication_administrations", "aggregate_demographics", "aggregate_mechanism_of_injury", "aggregate_medical_history"}`, every category's records so far |
 | `video_service` | `FrameReader` (`video_service/reader.py`): `{"frame", "seconds"}` | `Sam3`: `{"object_ids", "scores", "boxes"}` |
 
 ## Layout
@@ -477,7 +477,7 @@ authentication yet.
 The sync agent (`sync_agent/`, standard library only) is the only one that reads the sessions.
 Every 2 s (`SYNC_INTERVAL`) it works out each session's state from its done markers, and pushes
 its snapshot whenever it changed: the state, the extraction service's output in `extractions/`
-(each `<category>.json`, `medication_administrations.json` and `progress.json`) as written, and
+(each `<category>.json`, `medication_administrations.json`, the `aggregate_*.json` files and `progress.json`) as written, and
 the wound images and their `.box` files, uploaded before the snapshot that names them. On a second thread it uploads the
 exported recordings once the session has stopped recording, 1 MiB at a time (`SYNC_CHUNK_SIZE`),
 going on from where the dashboard's copy ends after a dropout or a restart, so a long upload
@@ -494,14 +494,14 @@ not even the rest of a recording.
 The page re-reads the selected session every 2 s (getting `304` while it hasn't changed), so it
 follows a session as it is recorded, and the list of sessions every 10 s.
 `dashboard/epcr.py` builds the page's ePCR from them, without a model: each item is placed at
-its earliest quote, demographics show their latest statement and the mechanism of injury its
-latest description, and medications come from their administrations, so an infusion is a bar
+its earliest quote, demographics show the value most of their statements give (`aggregate_demographics.json`), the mechanism of injury its aggregate (`aggregate_mechanism_of_injury.json`; without it, its
+latest description), the medical history each item once (`aggregate_medical_history.json`), and medications come from their administrations, so an infusion is a bar
 from when it was started to when it was stopped (or to the latest segment while it runs).
 The dashboard builds the ePCR, so the page can change without touching the Jetson, and the
 page loads nothing from the internet but the dashboard.
 
-- **Header:** the patient's sex and age (`demographics`; the tooltip adds the weight), the
-  latest mechanism of injury, and the session's state, from its done markers: **Recording**
+- **Header:** the patient's sex and age (`aggregate_demographics`, with a `?` on one the transcript gave more than one value for; the tooltip adds the weight, how many statements agree and the other values), the
+  latest mechanism of injury (its trauma type, cause and details: "Blunt · Fall: from a ladder of about 3 m"), and the session's state, from its done markers: **Recording**
   until the server marks both recordings complete, then **Processing** until every service
   the session is for (its `session.json`) marks its output complete, then **Done**. A session
   still recording or processing whose files haven't changed for `SYNC_LIVE_WINDOW`
@@ -518,7 +518,7 @@ page loads nothing from the internet but the dashboard.
   The button is enabled once the session has ended and at least one has been uploaded from
   the device; until then it is disabled, and its tooltip says why. Uploads are written to a
   `.part` file and renamed when complete, so the zip never holds a half-uploaded file.
-- **Injuries:** the complaints, findings and suspected injuries of `patient_condition`. A
+- **Injuries:** the items of `patient_condition` that name a body part. A
   front and back body map marks each where its name or body site names a body part (*left
   side of the neck*, *jaw*, *chest*…). The locations are numbered: a badge on the map and a
   chip (number and name) per location, and the list below gives every injury with the
@@ -531,15 +531,18 @@ page loads nothing from the internet but the dashboard.
   by default, remembered by the browser) draws each image's bounding boxes (its `.box` file)
   over it. The latest shows by default and new ones replace it as they arrive; the left and
   right arrows (or the arrow keys) step through the rest, and clicking an image opens it full size.
-- **Medical history** (right column, top): the medical history grouped by kind (patient
-  history, comorbidity, family history), each item's quotes with when it was first mentioned;
+- **Medical history** (right column, top): the medical history grouped by kind (allergies,
+  medications, baseline conditions, prior symptoms, surgeries, substance use), and a relative's history (its `member`) under
+  family history, named after the relative; each item's quotes with when it was first mentioned;
   hover or focus one for every time it was mentioned. It isn't on the timeline.
 - **Vital signs** (right column, bottom): the latest reading of each vital sign (BP, MAP, HR,
   SpO₂, RR, EtCO₂, temperature, GCS, glucose, …) as a tile with when it was read; hover or
-  focus one for a chart of all its readings over time (systolic and diastolic for BP). Vital
-  signs aren't on the timeline.
+  focus one for a chart of all its readings over time (systolic and diastolic for BP). A reading
+  the transcript says was taken earlier (`"timing": "earlier"`: "initial BP was 188/111", "improved
+  from 91%") is left out of both, since its time is only when it was said. Vital signs aren't on
+  the timeline.
 - **Patient timeline:** three lanes on one time axis. *Patient condition* is the patient's
-  condition (complaints, mental status, findings, suspected injuries), *Medications* the
+  condition (its injuries and symptoms), *Medications* the
   medication administrations (a bolus is an event, an infusion a bar from start to stop, with
   a dot at each rate change), *Interventions* the interventions. Times are elapsed from the
   start of the recording. Hover or focus an event for its details, every time it was
@@ -589,7 +592,7 @@ session id is in its log (`logs/tests/server-<YYYYmmdd-HHMMSS>.log`), and everyt
 | `audio/audio.aac` and `audio/audio.pcm` grow with each upload | `audio/audio.pcm.done`, then `audio/audio.mp3` |
 | `transcript/segments.json`, as each segment closes | the last segment, then `segments.json.done` |
 | `video/video.ts` grows by a chunk at a time, plus the video service's output | `video/video.ts.done`, the last frames, `video/wounds.done`, then `video/video.mp4` |
-| `extractions/<category>.json`, `medication_administrations.json` and `progress.json`, updated as each segment closes | the last segment's update, then `extractions.done` |
+| `extractions/<category>.json`, `medication_administrations.json`, the `aggregate_*.json` files and `progress.json`, updated as each segment closes | the last segment's update, then `extractions.done` |
 
 ```bash
 ls -R sessions/<session_id>
@@ -723,30 +726,29 @@ and the sessions directory at `/sessions/`.
 The model's extractions aren't expected to reproduce the ground truth exactly, so the score is
 a report and never fails the test. It compares all the extracted items with the ground truth,
 `ground_truth/<category>.json`, which holds records in the same shape as the service's output.
-Ground-truth and extracted items of a category are paired one to one. Two items can pair when
-their quotes share at least half their words and were said at about the same time (the same
-phrasing at another moment, like "100 milligrams IV push" for two different drugs, is another
-mention). Among the candidates, a pair with the same entity comes first, since one utterance
-often gives several items. An item without quotes pairs with one with the same entity instead.
+Demographics are the exception: they are scored on the patient as a whole, from
+`ground_truth/aggregate_demographics.json` (`{"age": 22, "sex": "female", "weight": 70,
+"weight_unit": "kg"}`, only the demographics known; age in years) against the service's
+`aggregate_demographics.json`. A demographic both give counts as found, and agrees when the
+value (and a number's unit) is the same. The mechanism of injury is scored as a whole too, from
+`ground_truth/aggregate_mechanism_of_injury.json` (`{"entity": "blunt", "cause": "fall",
+"details": "from a ladder of about 3 m"}`, `{}` when none is stated) against the service's
+`aggregate_mechanism_of_injury.json`: one mechanism, found when both give one, agreeing on the
+entity, on the cause (its value), and on the details when their words overlap as below. The
+medical history is scored as a whole too, from `ground_truth/aggregate_medical_history.json`
+(`[{"entity": "baseline_condition", "member": "patient", "value": "type 2 diabetes"}, {"entity":
+"baseline_condition", "member": "father", "value": "diabetes"}]`, each value only the name) against the service's
+`aggregate_medical_history.json`: items paired one to one across the case when their words
+overlap as below, agreeing on the kind when the entity and member are the same. In the other categories,
+ground-truth and extracted items are paired one to one, and only within a segment;
+quotes play no part. Two items of a segment can pair when they have the same entity, or, in the
+free-text categories, when their values share at least half their words or the shorter lies
+mostly inside the longer (in patient condition, whose entity doesn't tell items apart, the
+values must always agree that way). Among the candidates, a pair with the same entity comes first, then one with the same
+value. An item reported in another segment than the ground truth's counts as a miss and an extra.
 Recall is the share of ground-truth items paired, precision the share of extracted items
 paired. For each category it also prints how often a pair agrees on the entity and on the
-value (vital signs, demographics) or dose (medications).
-
-### Replaying extraction prompts
-
-`tests/integration/extraction/replay.py` tries a prompt change in minutes instead of a whole
-`llm_extraction_test` run. It feeds the test transcript through the extraction model the way
-the service does, but only for the categories named and without terminology linking, then
-writes the records, every raw model reply (`replies.jsonl`) and the score against the ground
-truth to `--out`. It runs on the GPU, in the service's image:
-
-```bash
-docker compose run --rm --no-deps -v ./tests:/tests --entrypoint python3 \
-    llm_extraction_service /tests/integration/extraction/replay.py interventions \
-    --out /tests/integration/extraction/replays/<name>
-```
-
-`--segments 1-30` replays only part of the transcript.
+value (vital signs, demographics, the mechanism's cause) or dose (medications).
 
 ### What they don't cover
 

@@ -19,35 +19,75 @@ must say {"status": "ok"}), and checks:
                                       administration of an earlier segment by its ref
     extractions/medication_administrations.json
                                       each administration once, merged from those actions
+    extractions/aggregate_demographics.json
+                                      a list, each demographic's value by majority
+    extractions/aggregate_mechanism_of_injury.json
+                                      an object, the mechanism of injury as a whole
+    extractions/aggregate_medical_history.json
+                                      a list, the medical history with each item once
     extractions/progress.json         the last input segment's id, start and end
 
 Then it logs a score that never fails the test. It compares all the extracted items
 with extraction/ground_truth/<category>.json, which holds records like the service's
 (segment numbers follow inputs/segments.json), and medications by administration, from
-ground_truth/medication_administrations.json (schema.merge_medications of its
-medications.json), as the service writes them. Items are paired one to one, best
-candidates first: two items can pair when a quote of each says the same thing (their words
-overlap, Jaccard >= 0.5, or the shorter quote lies 80% inside the longer: the ground truth
-often quotes the whole sentence where the model quotes the phrase; a shorter quote of under
-4 words only so between items of the same kind) at about the same time (the quotes' spans,
-estimated from their times and lengths, overlap: the same words said at another moment are
-another mention), or, where either has no quotes, when the kind is the same. Per category,
-the score counts the ground-truth items paired (recall), the extracted items paired
-(precision), and how often a pair agrees on the kind (KIND_FIELDS: the entity, a medication's standard name, an
-intervention's category) and on the value (vital signs, demographics: their numbers,
-or for sex its words; medications: the dose, each administration's merged state, with
-the quotes of all its actions). Empty items are ignored. Unparseable replies
+ground_truth/medication_administrations.json, in the form the service writes them, each event
+(action) with its own quotes (the ground truth has no medications.json: its administrations
+are edited directly). Demographics are scored on the patient as a
+whole, not per segment: ground_truth/aggregate_demographics.json, {"age": 22, "sex": "female",
+"weight": 70, "weight_unit": "kg"} (the demographics known; age in years), against the
+service's aggregate_demographics.json (each demographic's value by majority; without it, the
+latest statement of each). A demographic both give is found and supported, and agrees on the
+value when they give the same (a number's unit too). The mechanism of injury is scored as a
+whole too: ground_truth/aggregate_mechanism_of_injury.json, {"entity": "blunt", "cause":
+"fall", "details": "from a ladder of about 3 m"} ({} when none is stated), against the
+service's aggregate_mechanism_of_injury.json (without it, the latest item): one mechanism, found
+when both give one, agreeing on the kind when the entity is the same and on the value when the
+cause is, and on the details ("details_agreement") when they say the same (as contents do,
+below). The medical history is scored as a whole too: ground_truth/aggregate_medical_history.json,
+[{"entity": "baseline_condition", "member": "patient", "value": "type 2 diabetes"}, {"entity": "baseline_condition",
+"member": "father", "value": "heart attack"}, ...] (a missing member is the patient's; [] when none
+is stated), against the service's aggregate_medical_history.json (without it, every item of its
+records): items paired one to one when their contents say the same (as below, but across the
+whole case), agreeing on the kind when the entity and the member are the same. Every other category is scored on its own, by its own rule (SCORERS). In every category, items are paired one to one, and only with an item of
+the same segment (an administration's segment is its first action's): an item reported in
+another segment than the ground truth's (a demographic read from another line, an intervention
+labelled at its announcement rather than its completion) is a miss and an extra item. Within a
+segment, two items may pair:
+
+    medications, vital_signs
+        when they are of the same kind (entity: the drug, the vital sign)
+    interventions
+        when they are of the same kind, or when their contents (the value) say the same
+        whatever their kinds
+    patient_condition (whose kind doesn't tell its items apart)
+        only when their contents (the value and the body site) say the same
+
+Contents say the same when their words overlap, Jaccard >= 0.5, or the shorter lies 80% inside
+the longer. Candidates are taken best first: the same kind, then the largest overlap of
+contents, then the closest quote times (the least time between a quote of each), then the
+items' order. The value plays no part in the pairing: a pair is judged on it once made, so value
+agreement isn't inflated by pairing a right value over a wrong one. Per category, the score
+counts the ground-truth items paired (recall), the extracted items paired (precision), and how
+often a pair agrees on the kind (the entity) and on the value (vital signs, demographics: their
+numbers, or for sex its words; medications: each administration's dose). Empty items are
+ignored. Unparseable replies
 and the service's validation errors (invalid items and quotes not found in the
 transcript, both dropped) are reported from its log. The score and those counts are written
 to extractions/metrics.json, next to the extractions: per category and over all of them
 ("all"), the counts above with precision, recall, F1, and kind and value agreement, and
 the service's counts under "service". --score writes it too.
 
+With --categories, the session's session.json names only those categories
+("extraction_categories"), so the service prompts for them alone: the other category files must
+stay empty (in place of the check that something was extracted), and only those categories are
+scored.
+
 Every category is validated by the service (llm_extraction_service/schema.py), so every
 quote is a {"text", "time"} object.
 
     docker compose run --rm llm_extraction_test
     docker compose run --rm llm_extraction_test --interval 0       # write all segments at once
+    docker compose run --rm llm_extraction_test --categories medications   # only the medications
     docker compose run --rm llm_extraction_test --score /sessions/<id>   # only score an earlier session
     python tests/integration/extraction/main.py --dry-run
 
@@ -57,9 +97,12 @@ Exits non-zero if any check fails. See harness.py for how it runs.
 import argparse
 import functools
 import json
+import math
 import re
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -76,29 +119,21 @@ GROUND_TRUTH = HERE / "ground_truth"
 CATEGORIES: tuple[str, ...] = ("medications", "interventions", "vital_signs", "mechanism_of_injury", "demographics", "medical_history",
               "patient_condition")
 
-# Scoring: two quotes count as the same mention when their words overlap at least QUOTE_MATCH
-# (Jaccard), or when the shorter has at least QUOTE_CONTAINED of its words in the longer.
-# Jaccard alone fails a tight quote of a long sentence ("43-year-old male, about 80 kg" in
-# the sentence around it: 7/17). A shorter quote of under QUOTE_CONTAINED_WORDS words
-# ("my jaw", "chest") is contained in many sentences, so it matches that way only between
-# items of the same kind.
-QUOTE_MATCH = 0.5
-QUOTE_CONTAINED = 0.8
-QUOTE_CONTAINED_WORDS = 4
-# Two quotes are also only the same mention when they were said at about the same time: their
-# spans overlap, each running from its time (where it starts in the transcript) for
-# QUOTE_SECONDS_PER_WORD a word, widened by QUOTE_TIME_SLACK on either side. Without this, quotes
-# of different moments that share their phrasing match ("Roc 100 milligrams IV push." and
-# "Ketamine 100 milligrams IV push, go ahead.", 80 s apart). The span is a generous estimate,
-# since a tight quote can start well into a long one ("Sugar's 5.6" 19 s into a 31-word list
-# of vitals).
-QUOTE_SECONDS_PER_WORD = 0.7
-QUOTE_TIME_SLACK = 5.0
-# The field naming each category's kind of item, compared for matched items and preferred when
-# matching: the entity, except where it is free text and another field is the fixed one.
-KIND_FIELDS = {"medications": "standard_name", "interventions": "category"}
-# The field holding each category's value, compared for matched items (None: no single value).
-VALUE_FIELDS = {"medications": ("dose", "dose_unit"), "vital_signs": ("value",), "demographics": ("value",)}
+# Each category's scorer (SCORERS, below the helpers) says which items of a segment may pair and
+# which pairs are best, and whether a pair agrees on the value. Two contents (free text) say the
+# same when their words overlap at least CONTENT_MATCH (Jaccard), or when
+# the shorter has at least CONTENT_CONTAINED of its words in the longer ("neck pain" and "neck
+# pain, rated 9 out of 10").
+CONTENT_MATCH = 0.5
+CONTENT_CONTAINED = 0.8
+# Contents are compared on their words without these, which say nothing of what the item is
+# ("takes amiloride" and "taking amiloride", "history of hypertension" and "hypertension"), and
+# with a plural or verb ending taken off (CONTENT_SUFFIXES: "compromised airway" and "airway
+# compromise").
+CONTENT_STOP_WORDS = frozenset(
+    "a an the of and or with in on at to for from per by as is was are be been has have had "
+    "takes take taking taken took uses use using used history hx patient pt".split())
+CONTENT_SUFFIXES = ("ness", "ing", "ed", "es", "s")
 
 
 def load_segments(path: Path) -> list[dict]:
@@ -133,16 +168,122 @@ def read_json(path: Path) -> Any:
 
 
 ADMINISTRATIONS = "medication_administrations"
+AGGREGATE_DEMOGRAPHICS = "aggregate_demographics"
+AGGREGATE_MECHANISM = "aggregate_mechanism_of_injury"
+AGGREGATE_HISTORY = "aggregate_medical_history"
+DEMOGRAPHICS = ("age", "sex", "weight", "height")
+# Other spellings of a demographic's unit, taken as it ("lbs" is "lb"), as llm_extraction_service/schema.py's.
+DEMOGRAPHIC_UNITS = {"lbs": "lb", "pound": "lb", "pounds": "lb", "kgs": "kg", "kilo": "kg", "kilos": "kg",
+                      "kilogram": "kg", "kilograms": "kg", "year": "years", "yrs": "years", "yr": "years",
+                      "y": "years", "month": "months", "mo": "months", "day": "days",
+                      "centimeters": "cm", "centimetres": "cm", "inch": "in", "inches": "in",
+                      "foot": "ft", "feet": "ft"}
 
 
 def load_extractions(directory: Path) -> dict:
     """{category: records} from extractions/<category>.json, and the medication administrations
-    (extractions/medication_administrations.json, when there is one); a missing or unreadable
-    file counts as empty."""
+    and the aggregates (medication_administrations.json, aggregate_demographics.json,
+    aggregate_mechanism_of_injury.json, aggregate_medical_history.json), each when there is one;
+    a missing or unreadable file counts as empty."""
     out = {c: read_json(directory / f"{c}.json") or [] for c in CATEGORIES}
-    if (directory / f"{ADMINISTRATIONS}.json").is_file():
-        out[ADMINISTRATIONS] = read_json(directory / f"{ADMINISTRATIONS}.json") or []
+    for name in (ADMINISTRATIONS, AGGREGATE_DEMOGRAPHICS, AGGREGATE_MECHANISM, AGGREGATE_HISTORY):
+        if (directory / f"{name}.json").is_file():
+            out[name] = read_json(directory / f"{name}.json") or []
     return out
+
+
+def demographic_values(extractions: dict) -> dict[str, tuple[Any, str | None]]:
+    """{demographic: (value, unit)}: from aggregate_demographics, either the ground truth's
+    {"age": 22, "sex": "female", "weight": 70, "weight_unit": "kg"} or the service's list of
+    {"entity", "value", "unit", ...}; without it, the latest statement of each in the
+    demographics records. Sex is lowercase text, the rest numbers; age's unit is "years" when
+    not given, and units are lowercase, other spellings taken as one (DEMOGRAPHIC_UNITS)."""
+    def entry(entity: str, value: Any, unit: Any) -> tuple[Any, str | None]:
+        if entity == "sex":
+            return str(value).strip().lower(), None
+        try:
+            number: Any = float(value)
+        except (TypeError, ValueError):
+            number = str(value).strip().lower()
+        unit = str(unit).strip().lower() if unit else ("years" if entity == "age" else None)
+        return number, DEMOGRAPHIC_UNITS.get(unit, unit) if unit else unit
+    aggregate = extractions.get(AGGREGATE_DEMOGRAPHICS)
+    out: dict[str, tuple[Any, str | None]] = {}
+    if isinstance(aggregate, dict):
+        for d in DEMOGRAPHICS:
+            if aggregate.get(d) not in (None, ""):
+                out[d] = entry(d, aggregate[d], aggregate.get(f"{d}_unit"))
+        return out
+    items = aggregate if isinstance(aggregate, list) else extracted(extractions, "demographics")
+    for it in items:
+        if isinstance(it, dict) and it.get("entity") in DEMOGRAPHICS and it.get("value") not in (None, ""):
+            out[it["entity"]] = entry(it["entity"], it["value"], it.get("unit"))
+    return out
+
+
+def mechanism(extractions: dict) -> dict:
+    """The mechanism of injury as a whole: aggregate_mechanism_of_injury (an object, {} when none
+    is stated), or without it the latest item of the mechanism_of_injury records; {} for none."""
+    aggregate = extractions.get(AGGREGATE_MECHANISM)
+    if isinstance(aggregate, dict):
+        return aggregate if aggregate.get("cause") else {}
+    items = extracted(extractions, "mechanism_of_injury")
+    return items[-1] if items and items[-1].get("cause") else {}
+
+
+def score_mechanism(truth: dict, extractions: dict) -> dict:
+    """The mechanism of injury's counts, on the case as a whole (mechanism()): it is found and
+    supported when both give one, agrees on the kind when the entity is the same and on the value
+    when the cause is; same_details counts the details saying the same (content_overlap), or
+    both left out."""
+    t, g = mechanism(truth), mechanism(extractions)
+    found = int(bool(t) and bool(g))
+    norm = lambda v: str(v or "").strip().lower()  # noqa: E731
+    details = found and ((not t.get("details") and not g.get("details"))
+                         or content_overlap(t, g, ("details",)) is not None)
+    return {"truth": int(bool(t)), "found": found, "extracted": int(bool(g)), "supported": found,
+            "same_kind": int(found and norm(t.get("entity")) == norm(g.get("entity"))),
+            "same_value": int(found and norm(t.get("cause")) == norm(g.get("cause"))),
+            "same_details": int(bool(details))}
+
+
+def history(extractions: dict) -> list[dict]:
+    """The medical history as a whole: aggregate_medical_history (a list, each item once), or
+    without it every item of the medical_history records."""
+    aggregate = extractions.get(AGGREGATE_HISTORY)
+    items = aggregate if isinstance(aggregate, list) else extracted(extractions, "medical_history")
+    return [it for it in items if isinstance(it, dict) and it.get("value")]
+
+
+def score_medical_history(truth: dict, extractions: dict) -> dict:
+    """The medical history's counts, on the case as a whole (history()): items paired one to one
+    when their contents (the value) say the same, those of the same kind (entity and member,
+    patient when left out) first, then the largest overlap; a pair agrees on the kind when the
+    entity and the member are the same."""
+    t, g = history(truth), history(extractions)
+
+    def same(a: dict, b: dict) -> bool:
+        return same_kind(a, b) and (a.get("member") or "patient") == (b.get("member") or "patient")
+
+    def pair(a: dict, b: dict) -> Rank | None:
+        overlap = content_overlap(a, b, ("value",))
+        return None if overlap is None else (not same(a, b), -overlap)
+
+    pairs = match([(None, it) for it in t], [(None, it) for it in g], pair)
+    return {"truth": len(t), "found": len(pairs), "extracted": len(g), "supported": len(pairs),
+            "same_kind": sum(same(a, b) for a, b in pairs), "same_value": None}
+
+
+def score_demographics(truth: dict, extractions: dict) -> dict:
+    """The demographics' counts, on the patient as a whole (demographic_values): a demographic is
+    found and supported when both give it, and agrees on the value when they give the same, a
+    number with the same unit (a unit given on one side only is not held against it)."""
+    t, g = demographic_values(truth), demographic_values(extractions)
+    both = [d for d in t if d in g]
+    def same(a: tuple[Any, str | None], b: tuple[Any, str | None]) -> bool:
+        return a[0] == b[0] and (a[1] is None or b[1] is None or a[1] == b[1])
+    return {"truth": len(t), "found": len(both), "extracted": len(g), "supported": len(both),
+            "same_kind": len(both), "same_value": sum(same(t[d], g[d]) for d in both)}
 
 
 def bad_categories(extractions: Any) -> list[str]:
@@ -156,11 +297,18 @@ def bad_categories(extractions: Any) -> list[str]:
             if not (isinstance(extractions.get(c), list) and all(is_record(r) for r in extractions[c]))]
 
 
+def administration(a: dict) -> dict:
+    """An administration as an item: with "quotes", all its events' quotes in order (or, written
+    before events had their own, the administration's)."""
+    events = [q for e in a.get("events") or [] if isinstance(e, dict) for q in e.get("quotes") or []]
+    return {**a, "quotes": events or a.get("quotes") or []}
+
+
 def extracted(extractions: dict, category: str) -> list[dict]:
     """All the items of a category's records, in order. For medications, the administrations
     when there are any (each with all its actions' quotes), since the records hold actions."""
     if category == "medications" and ADMINISTRATIONS in extractions:
-        return [a for a in extractions[ADMINISTRATIONS] if isinstance(a, dict)]
+        return [administration(a) for a in extractions[ADMINISTRATIONS] if isinstance(a, dict)]
     return [it for r in extractions.get(category) or [] for it in r.get("extractions") or [] if isinstance(it, dict)]
 
 
@@ -176,87 +324,145 @@ def item_times(item: dict) -> list:
     return [q.get("time") for q in item.get("quotes") or [] if isinstance(q, dict)]
 
 
-def value_of(item: dict, fields: tuple[str, ...]) -> frozenset[str]:
-    """What item says for fields (a blood pressure's systolic and diastolic as well): its
-    numbers when it has any ("140/89 mmHg" and 140, 89 agree), else its words."""
-    text = " ".join(str(item.get(f) or "") for f in (*fields, "systolic", "diastolic"))
-    nums = frozenset(str(float(n)) for n in re.findall(r"\d+(?:\.\d+)?", text))
-    return nums or words(text)
-
-
 def words(text: Any) -> frozenset[str]:
     """The lowercase alphanumeric words of text, as a set."""
     return frozenset(re.findall(r"[a-z0-9]+", str(text or "").lower()))
 
 
-def quote_span(quote: Any) -> tuple[float, float] | None:
-    """When a quote was said, widened by QUOTE_TIME_SLACK (see QUOTE_SECONDS_PER_WORD); None if it
-    has no time."""
-    t = quote.get("time") if isinstance(quote, dict) else None
-    if isinstance(t, bool) or not isinstance(t, (int, float)):
+def segmented(extractions: dict, category: str) -> list[tuple[int | None, dict]]:
+    """extracted(extractions, category), each item with its segment: its record's, or for a
+    medication administration the segment of its first action (None when it has none)."""
+    if category == "medications" and ADMINISTRATIONS in extractions:
+        return [(min((e["segment"] for e in a.get("events") or []
+                      if isinstance(e, dict) and isinstance(e.get("segment"), int)), default=None), administration(a))
+                for a in extractions[ADMINISTRATIONS] if isinstance(a, dict)]
+    return [(r.get("segment"), it) for r in extractions.get(category) or []
+            for it in r.get("extractions") or [] if isinstance(it, dict)]
+
+
+def content_overlap(a: dict, b: dict, fields: tuple[str, ...]) -> float | None:
+    """How well item a's and item b's contents (their fields, in free text) say the same: the
+    Jaccard overlap of their words when they do (see CONTENT_MATCH), else None."""
+    wa, wb = (content_words(" ".join(str(it.get(f) or "") for f in fields)) for it in (a, b))
+    if not (wa and wb):
         return None
-    return t - QUOTE_TIME_SLACK, t + len(words(quote.get("text"))) * QUOTE_SECONDS_PER_WORD + QUOTE_TIME_SLACK
+    shared = len(wa & wb)
+    jaccard = shared / len(wa | wb)
+    return jaccard if jaccard >= CONTENT_MATCH or shared / min(len(wa), len(wb)) >= CONTENT_CONTAINED else None
 
 
-def quote_match(a: dict, b: dict, category: str = "") -> tuple[float, float] | None:
-    """How well item a's and item b's quotes say the same: among the pairs of a quote of a and a
-    quote of b that count as the same mention (their words, see QUOTE_MATCH, and their times, see
-    QUOTE_SECONDS_PER_WORD), the best word overlap (Jaccard) and the smallest gap between their
-    times (inf where a quote has no time); None if no pair does."""
-    same_kind = bool(name(a, category)) and name(a, category) == name(b, category)
-    best = None
-    for qa in a.get("quotes") or []:
-        wa = words(qa.get("text") if isinstance(qa, dict) else qa)
-        for qb in b.get("quotes") or []:
-            wb = words(qb.get("text") if isinstance(qb, dict) else qb)
-            if not (wa and wb):
-                continue
-            shared, shorter = len(wa & wb), min(len(wa), len(wb))
-            jaccard = shared / len(wa | wb)
-            contained = shared / shorter >= QUOTE_CONTAINED and (shorter >= QUOTE_CONTAINED_WORDS or same_kind)
-            if not (jaccard >= QUOTE_MATCH or contained):
-                continue
-            sa, sb = quote_span(qa), quote_span(qb)
-            if sa is not None and sb is not None:
-                if sa[1] < sb[0] or sb[1] < sa[0]:
-                    continue  # said at different times
-                gap = abs(qa["time"] - qb["time"])
-            else:
-                gap = float("inf")
-            if best is None or (jaccard, -gap) > (best[0], -best[1]):
-                best = (jaccard, gap)
-    return best
+def content_words(text: str) -> frozenset[str]:
+    """The words of text that say what an item is (without CONTENT_STOP_WORDS), each without the
+    first of CONTENT_SUFFIXES it ends in (keeping at least 4 letters) and a final "e"."""
+    def stem(w: str) -> str:
+        for suffix in CONTENT_SUFFIXES:
+            if w.endswith(suffix) and len(w) - len(suffix) >= 4:
+                w = w[:-len(suffix)]
+                break
+        return w[:-1] if w.endswith("e") and len(w) > 4 else w
+    return frozenset(stem(w) for w in words(text) if w not in CONTENT_STOP_WORDS)
 
 
-def name(item: dict, category: str = "") -> frozenset[str]:
-    """The words naming an item's kind (KIND_FIELDS, else its entity)."""
-    return words(item.get(KIND_FIELDS.get(category, "entity")))
+def kind(item: dict) -> frozenset[str]:
+    """The words naming an item's kind: its entity, in every category."""
+    return words(item.get("entity"))
 
 
-def has_quotes(item: dict) -> bool:
-    return any(words(q) for q in quotes(item))
+def same_kind(a: dict, b: dict) -> bool:
+    return bool(kind(a)) and kind(a) == kind(b)
 
 
-def scorable(item: dict, category: str = "") -> bool:
-    """False for empty items, e.g. a mechanism_of_injury of {"entity": "", "quotes": []}."""
-    return bool(name(item, category) or has_quotes(item))
+def time_gap(a: dict, b: dict) -> float:
+    """The least time between a quote of a and a quote of b; infinite when either has none (the
+    service drops quotes it can't find in the transcript)."""
+    ta, tb = ([t for t in item_times(it) if isinstance(t, (int, float))] for it in (a, b))
+    return min((abs(x - y) for x in ta for y in tb), default=math.inf)
 
 
-def match(truth: list[dict], extracted: list[dict], category: str = "") -> list[tuple[dict, dict]]:
+def scorable(item: dict) -> bool:
+    """False for empty items, e.g. a mechanism_of_injury of {"entity": "", "cause": "", "quotes": []}."""
+    return bool(kind(item) or any(words(q) for q in quotes(item)))
+
+
+# A candidate pair's rank, the smaller the better; ties go to the items' order.
+Rank = tuple[float | bool, ...]
+
+
+@dataclass(frozen=True)
+class Scorer:
+    """How a category is scored. pair(truth item, extracted item), for two items of the same
+    segment, ranks them as a candidate pair, or is None when they can't pair; value(a, b), for a
+    category with a value, says whether a pair agrees on it. A pair is judged on its value only
+    once it is made: the value plays no part in the pairing, so a wrong value is never paired
+    away in favour of a right one."""
+    pair: Callable[[dict, dict], Rank | None]
+    value: Callable[[dict, dict], bool] | None = None
+
+
+def by_kind(t: dict, e: dict) -> Rank | None:
+    """Pairs items of the same kind, the closest in time first: for categories whose kind names
+    the item (a vital sign, a demographic, a drug)."""
+    return (time_gap(t, e),) if same_kind(t, e) else None
+
+
+def by_kind_or_content(fields: tuple[str, ...]) -> Callable[[dict, dict], Rank | None]:
+    """Pairs items of the same kind, or whose contents (fields) say the same whatever their
+    kinds (an intervention filed under the wrong kind, a mechanism of the wrong trauma type):
+    the same kind first, then the largest overlap of contents, then the closest in time."""
+    def pair(t: dict, e: dict) -> Rank | None:
+        same, overlap = same_kind(t, e), content_overlap(t, e, fields)
+        if not same and overlap is None:
+            return None
+        return (not same, -(overlap or 0.0), time_gap(t, e))
+    return pair
+
+
+def by_content(fields: tuple[str, ...]) -> Callable[[dict, dict], Rank | None]:
+    """Pairs items whose contents (fields) say the same, even of the same kind: for categories
+    whose kind doesn't tell their items apart (every patient_condition is a "symptom", and a
+    segment often lists several): the same kind first, then the largest overlap of contents,
+    then the closest in time."""
+    def pair(t: dict, e: dict) -> Rank | None:
+        overlap = content_overlap(t, e, fields)
+        if overlap is None:
+            return None
+        return (not same_kind(t, e), -overlap, time_gap(t, e))
+    return pair
+
+
+def agree_on(fields: tuple[str, ...]) -> Callable[[dict, dict], bool]:
+    """Whether a pair agrees on fields: on their numbers when they have any ("140/89 mmHg" and
+    systolic 140, diastolic 89 agree), else on their words (a sex)."""
+    def value(item: dict) -> frozenset[str]:
+        text = " ".join(str(item.get(f) or "") for f in fields)
+        nums = frozenset(str(float(n)) for n in re.findall(r"\d+(?:\.\d+)?", text))
+        return nums or words(text)
+    return lambda a, b: value(a) == value(b)
+
+
+SCORERS: dict[str, Scorer] = {
+    # Medications are scored by administration (segmented()), on the drug and its dose.
+    "medications": Scorer(by_kind, agree_on(("dose", "dose_unit"))),
+    "interventions": Scorer(by_kind_or_content(("value",))),
+    "vital_signs": Scorer(by_kind, agree_on(("value", "systolic", "diastolic"))),
+    # The mechanism of injury is scored on the case as a whole, not per segment: see score_mechanism.
+    # Demographics are scored on the patient as a whole, not per segment: see score_demographics.
+    # The medical history is scored on the case as a whole, not per segment: see score_medical_history.
+    "patient_condition": Scorer(by_content(("value", "body_site"))),
+}
+
+
+def match(truth: list[tuple[int | None, dict]], extracted: list[tuple[int | None, dict]],
+          pair: Callable[[dict, dict], Rank | None]) -> list[tuple[dict, dict]]:
     """Pairs ground-truth items with extracted items, one to one: each item is in at most one
-    pair. Items pair when a quote of each says the same thing at about the same time (see
-    quote_match). The candidate pairs are taken best first: the same kind first (one utterance
-    often gives several items, e.g. a set of vitals, all quoting it), then the largest word
-    overlap, then the closest times, then the items' order. Then the items left over pair by kind
-    where either has no quotes, in order."""
+    pair, and only with an item of the same segment (both lists hold (segment, item), see
+    segmented()). pair (a Scorer's) says which items of a segment may pair; the candidate pairs
+    are taken best first by its rank, then by the items' order."""
     candidates = []
-    for i, t in enumerate(truth):
-        kind = name(t, category)
-        for j, e in enumerate(extracted):
-            m = quote_match(t, e, category)
-            if m is not None:
-                same_kind = bool(kind) and kind == name(e, category)
-                candidates.append(((not same_kind, -m[0], m[1], i, j), i, j))
+    for i, (st, t) in enumerate(truth):
+        for j, (se, e) in enumerate(extracted):
+            if st == se and (rank := pair(t, e)) is not None:
+                candidates.append((rank, i, j))
     candidates.sort()
     paired: dict[int, int] = {}
     used: set[int] = set()
@@ -264,49 +470,45 @@ def match(truth: list[dict], extracted: list[dict], category: str = "") -> list[
         if i not in paired and j not in used:
             paired[i] = j
             used.add(j)
-    for i, t in enumerate(truth):
-        kind = name(t, category)
-        if i in paired or not kind:
-            continue
-        for j, e in enumerate(extracted):
-            if j not in used and not (has_quotes(t) and has_quotes(e)) and kind == name(e, category):
-                paired[i] = j
-                used.add(j)
-                break
-    return [(truth[i], extracted[j]) for i, j in sorted(paired.items())]
+    return [(truth[i][1], extracted[j][1]) for i, j in sorted(paired.items())]
 
 
-def same(a: dict, b: dict, fields: tuple[str, ...]) -> bool:
-    """Whether a and b agree on fields (see value_of)."""
-    return value_of(a, fields) == value_of(b, fields)
+def score_category(truth: dict, extractions: dict, category: str) -> dict:
+    """The counts of one category, scored with its Scorer: a ground-truth item is found, and an
+    extracted item supported, when it is in a pair, so found and supported are the same count;
+    same_kind and same_value count the pairs that agree on the kind and on the value (None for
+    a category without a value)."""
+    if category == "demographics":
+        return score_demographics(truth, extractions)
+    if category == "mechanism_of_injury":
+        return score_mechanism(truth, extractions)
+    if category == "medical_history":
+        return score_medical_history(truth, extractions)
+    scorer = SCORERS[category]
+    t = [(seg, it) for seg, it in segmented(truth, category) if scorable(it)]
+    g = [(seg, it) for seg, it in segmented(extractions, category) if scorable(it)]
+    pairs = match(t, g, scorer.pair)
+    return {
+        "truth": len(t),
+        "found": len(pairs),
+        "extracted": len(g),
+        "supported": len(pairs),
+        "same_kind": sum(same_kind(a, b) for a, b in pairs),
+        "same_value": None if scorer.value is None else sum(scorer.value(a, b) for a, b in pairs),
+    }
 
 
-def score(extractions: dict, truth_dir: Path) -> dict | None:
-    """Logs how the extracted items compare with the ground truth in truth_dir (<category>.json each,
-    records like the service's), and returns it as the metrics (see metrics()); None if there
-    is no ground truth.
-
-    Items are matched one to one (see match()): a ground-truth item is found, and an extracted
-    item supported, when it is in a pair, so found and supported are the same count. Kind and
-    value agreement compare the items of each pair.
-    """
-    if not any((truth_dir / f"{c}.json").is_file() for c in CATEGORIES):
+def score(extractions: dict, truth_dir: Path, categories: tuple[str, ...] = CATEGORIES) -> dict | None:
+    """Logs how the extracted items of categories compare with the ground truth in truth_dir
+    (<category>.json each, records like the service's, and medication_administrations.json for
+    medications), each category scored on its own
+    (score_category), and returns it as the metrics (see metrics()); None if there is no
+    ground truth."""
+    if not any((truth_dir / f"{c}.json").is_file() for c in (*CATEGORIES, ADMINISTRATIONS, AGGREGATE_DEMOGRAPHICS, AGGREGATE_MECHANISM, AGGREGATE_HISTORY)):
         log.info(f"score: no ground truth in {truth_dir}")
         return None
     truth = load_extractions(truth_dir)
-    counts = {}
-    for c in CATEGORIES:
-        t = [it for it in extracted(truth, c) if scorable(it, c)]
-        g = [it for it in extracted(extractions, c) if scorable(it, c)]
-        pairs = match(t, g, c)
-        counts[c] = {
-            "truth": len(t),
-            "found": len(pairs),
-            "extracted": len(g),
-            "supported": len(pairs),
-            "same_kind": sum(name(a, c) == name(b, c) for a, b in pairs),
-            "same_value": sum(same(a, b, VALUE_FIELDS[c]) for a, b in pairs) if c in VALUE_FIELDS else None,
-        }
+    counts = {c: score_category(truth, extractions, c) for c in categories}
     result = metrics(counts, truth_dir)
 
     fmt = lambda v: "-" if v is None else f"{v:.2f}"  # noqa: E731
@@ -316,10 +518,11 @@ def score(extractions: dict, truth_dir: Path) -> dict | None:
         log.info(f"  {c:<20} {m['truth']:>5} {m['found']:>5} {m['extracted']:>5} {m['supported']:>5}"
                  f" {fmt(m['precision']):>5} {fmt(m['recall']):>6} {fmt(m['f1']):>5}"
                  f" {fmt(m['kind_agreement']):>5} {fmt(m['value_agreement']):>6}")
-    log.info("  (items are paired one to one by quotes saying the same at about the same time; found: truth items"
+    log.info("  (items are paired one to one within a segment, each category by its own rule, and demographics"
+             ", the mechanism of injury and the medical history on the patient as a whole (their aggregates); found: truth items"
              " paired; extr: extracted items; suppd: extracted items paired (= found); prec: suppd / extr, recall:"
-             " found / truth; kind, value: share of pairs that agree on the kind (entity; medications: standard name;"
-             " interventions: category), and on the value)")
+             " found / truth; kind, value: share of pairs that agree on the kind (entity)"
+             " and on the value)")
     return result
 
 
@@ -329,7 +532,7 @@ COUNTS = ("truth", "found", "extracted", "supported", "same_kind", "same_value")
 def metrics(counts: dict, truth_dir: Path) -> dict:
     """The score as written to metrics.json: {"ground_truth", "categories": {category: counts and
     ratios}, "all": the same over every category}. A ratio with nothing to divide by is None; the
-    value agreement of "all" is over the categories that have a value (VALUE_FIELDS)."""
+    value agreement of "all" is over the categories that have a value (a Scorer's value)."""
     valued = [n for n in counts.values() if n["same_value"] is not None]
     total = {k: sum(n[k] for n in counts.values()) for k in COUNTS if k != "same_value"}
     total["same_value"] = sum(n["same_value"] for n in valued)
@@ -355,6 +558,8 @@ def with_ratios(n: dict, found_with_value: int | None = None) -> dict:
         "f1": f1,
         "kind_agreement": div(n["same_kind"], n["found"]),
         "value_agreement": div(n["same_value"], n["found"] if found_with_value is None else found_with_value),
+        # The mechanism of injury's details (score_mechanism), when counted.
+        **({"details_agreement": div(n["same_details"], n["found"])} if "same_details" in n else {}),
     }
 
 
@@ -377,7 +582,7 @@ def write_metrics(directory: Path, result: dict | None, service: dict | None) ->
 
 
 def verify(session_dir: Path, session_id: str, checks: harness.Checks,
-           segments: list[dict], log_file: Path, truth_dir: Path) -> None:
+           segments: list[dict], log_file: Path, truth_dir: Path, categories: tuple[str, ...] = CATEGORIES) -> None:
     directory = session_dir / "extractions"
 
     # --- <category>.json: each category's records ---
@@ -387,8 +592,14 @@ def verify(session_dir: Path, session_id: str, checks: harness.Checks,
     if not checks.check(not bad, "a <category>.json of records for every category"
                         + (f" (missing or malformed: {bad})" if bad else "")):
         return
-    total = sum(len(extracted(extractions, c)) for c in CATEGORIES)
-    checks.check(total > 0, f"something was extracted ({total} items in all)")
+    if set(categories) == set(CATEGORIES):
+        total = sum(len(extracted(extractions, c)) for c in CATEGORIES)
+        checks.check(total > 0, f"something was extracted ({total} items in all)")
+    else:
+        # A few categories may well have nothing in a case; the others must not have been prompted.
+        others = [c for c in CATEGORIES if c not in categories and extractions[c]]
+        checks.check(not others, f"only {', '.join(categories)} extracted"
+                     + (f" (also: {others})" if others else ""))
 
     by_id = {s["segment_id"]: s for s in segments}
     order = [s["segment_id"] for s in segments]
@@ -439,6 +650,18 @@ def verify(session_dir: Path, session_id: str, checks: harness.Checks,
                  f"{ADMINISTRATIONS}.json has each administration once"
                  + ("" if admin_ids is not None else " (missing or not a list)"))
     extractions[ADMINISTRATIONS] = administrations if isinstance(administrations, list) else []
+    aggregate = read_json(directory / f"{AGGREGATE_DEMOGRAPHICS}.json")
+    checks.check(isinstance(aggregate, list), f"{AGGREGATE_DEMOGRAPHICS}.json is a list"
+                 + ("" if aggregate is not None else " (missing)"))
+    extractions[AGGREGATE_DEMOGRAPHICS] = aggregate if isinstance(aggregate, list) else []
+    moi = read_json(directory / f"{AGGREGATE_MECHANISM}.json")
+    checks.check(isinstance(moi, dict), f"{AGGREGATE_MECHANISM}.json is an object"
+                 + ("" if moi is not None else " (missing)"))
+    extractions[AGGREGATE_MECHANISM] = moi if isinstance(moi, dict) else {}
+    hist = read_json(directory / f"{AGGREGATE_HISTORY}.json")
+    checks.check(isinstance(hist, list), f"{AGGREGATE_HISTORY}.json is a list"
+                 + ("" if hist is not None else " (missing)"))
+    extractions[AGGREGATE_HISTORY] = hist if isinstance(hist, list) else []
 
     # --- progress.json: the last segment taken in ---
     final = segments[-1]
@@ -447,7 +670,7 @@ def verify(session_dir: Path, session_id: str, checks: harness.Checks,
                  f"progress.json names the last segment ({final['segment_id']}); got {progress}")
 
     # --- the model's answers, against the ground truth (a report, never a failure) ---
-    result = score(extractions, truth_dir)
+    result = score(extractions, truth_dir, categories)
 
     # --- the service's own count of model replies it couldn't parse ---
     service = service_counts(log_file, session_id)
@@ -455,6 +678,16 @@ def verify(session_dir: Path, session_id: str, checks: harness.Checks,
         log.info(f"service log: extracted {service['segments']} segments, {service['unparseable_replies']} unparseable"
                  f" model replies, {service['validation_errors']} validation errors (invalid items, quotes not found)")
     write_metrics(directory, result, service)
+
+
+def parse_categories(text: str) -> tuple[str, ...]:
+    """--categories: comma-separated category names, each one of CATEGORIES, kept in CATEGORIES' order."""
+    names = {c.strip() for c in text.split(",") if c.strip()}
+    unknown = sorted(names - set(CATEGORIES))
+    if unknown or not names:
+        raise argparse.ArgumentTypeError(f"unknown categories: {', '.join(unknown) or '(none given)'}"
+                                         f" (known: {', '.join(CATEGORIES)})")
+    return tuple(c for c in CATEGORIES if c in names)
 
 
 def main() -> None:
@@ -468,6 +701,9 @@ def main() -> None:
     parser.add_argument("--score", type=Path, metavar="SESSION_DIR",
                         help="only score the extractions (SESSION_DIR/extractions/<category>.json) against the ground truth, "
                              "writing SESSION_DIR/extractions/metrics.json; the service isn't contacted")
+    parser.add_argument("--categories", type=parse_categories, default=CATEGORIES, metavar="LIST",
+                        help="comma-separated categories for the service to extract and to score, e.g. medications "
+                             f"(default: all: {','.join(CATEGORIES)})")
     harness.add_common_args(parser, service="llm_extraction_service", log_name="llm_extraction", timeout=1800.0, ffmpeg=False)
     args = parser.parse_args()
     harness.setup_log("llm_extraction_service", args)
@@ -475,16 +711,20 @@ def main() -> None:
     if args.score is not None:
         directory = args.score / "extractions"
         harness.require_file(directory / "progress.json")
-        result = score(load_extractions(directory), args.ground_truth)
+        result = score(load_extractions(directory), args.ground_truth, args.categories)
         write_metrics(directory, result, service_counts(args.log_file, args.score.name))
         return
 
     segments = load_segments(harness.require_file(args.segments_file))
+    subset = set(args.categories) != set(CATEGORIES)
     dry_run = (f"write {len(segments)} segments from {args.segments_file} into "
-               f"<session>/transcript/segments.json, {args.interval:g}s apart")
-    verify_fn = functools.partial(verify, segments=segments, log_file=args.log_file, truth_dir=args.ground_truth)
+               f"<session>/transcript/segments.json, {args.interval:g}s apart"
+               + (f", extracting only {', '.join(args.categories)}" if subset else ""))
+    verify_fn = functools.partial(verify, segments=segments, log_file=args.log_file, truth_dir=args.ground_truth,
+                                  categories=args.categories)
     harness.run("llm_extraction_service", args, segments_feed(segments, args.interval), dry_run, verify_fn,
-                "transcript/segments.json", "extractions/extractions")
+                "transcript/segments.json", "extractions/extractions",
+                session_info={"extraction_categories": list(args.categories)} if subset else None)
 
 
 if __name__ == "__main__":

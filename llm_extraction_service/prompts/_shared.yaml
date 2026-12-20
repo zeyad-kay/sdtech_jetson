@@ -1,20 +1,19 @@
 # 1. Entity-type definitions — what each extractor collects
 definitions:
-  medications: any medication or treatment administered to the patient during this encounter
+  medications: a drug or fluid the crew gives the patient during this encounter, by any route - a dose given at once (pushed, injected, swallowed, inhaled), a flush, or an infusion or drip started; never a drug only drawn up and not yet given, or a fluid used only to dilute another drug ("ketamine 200 in 100 of saline" is ketamine, not saline)
   interventions: a procedure performed on the patient during this encounter, the procedure is restricted to a set of categories
-  vital_signs: a measurement of the body's essential physiological functions
+  vital_signs: a measurement, scale or score of the body's essential physiological and neurological functions
   mechanism_of_injury: the environmental or physical forces that acted upon one or multiple body parts to produce trauma
   demographics: the patient's age, sex, height, and weight
-  medical_history: the patient's past medical history and past medications, their family's medical history, and the conditions and symptoms the patient already has before the injury
-  patient_condition: the patient's current state as assessed during this encounter, from the injury and what it causes - the symptoms they report, their mental status, the abnormal findings of the crew's assessment, and the injuries the crew suspects
+  medical_history: the patient's past medical history, home medications, allergies and substance use, the clinical syndromes the patient has or had and the symptoms the patient already had before the incident, and the medical history of the patient's relatives
+  patient_condition: the patient's current state as assessed during this encounter, from the injury and what it causes - the injuries found or suspected, and the symptoms the patient reports or the crew observes
 
 # 2. Fields — one section per extractor, <category>_fields, named after its prompt
 #    (separated/<category>.txt). Each entry is a field the extractor reports, and becomes the
 #    placeholder {<field>} in that prompt only.
 
 medications_fields:
-  entity: "the name used in the transcript (\"ket\", \"levo\")"
-  standard_name: "the medication's generic name in standard clinical terms (\"ketamine\" for \"ket\", \"norepinephrine\" for \"noradrenaline\" or \"levo\")"
+  entity: "the medications from the list above, medication's generic name in standard clinical terms, even when the transcript calls it by a brand name, an abbreviation or slang (\"ketamine\" for \"ket\", \"norepinephrine\" for \"noradrenaline\" or \"levo\", \"ondansetron\" for \"Zofran\")"
   ref: "the id of the administration in the previous extractions that the action is about (\"ketamine-2\")"
   dose: "the total amount given at once, the number alone as a JSON number, without its unit; not a rate"
   dose_unit: "the dose's unit as stated (\"mg\", \"mcg\", \"g\", \"mL\", \"units\"); leave it out when not stated"
@@ -24,9 +23,9 @@ medications_fields:
   quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported"
 
 interventions_fields:
-  entity: "the procedure performed, in standard clinical terms written as plain words with spaces (\"endotracheal intubation\", \"intraosseous access\", \"transcutaneous pacing\"); never the category name and never with underscores: \"needle decompression\", not \"chest_decompression\""
-  category: "its category from the list above"
-  details: "its details as stated, such as the device, size, site or settings (\"size 8.0, 22 at the lips\", \"right tibia\", \"rate 70, 80 mA\"), and for a scan or test its findings (\"pericardial effusion, no tamponade\"); leave it out when none are stated"
+  entity: "its category from the list above"
+  value: "what was done and how: the procedure or device first, in standard clinical terms, then its settings, size or site as stated (\"intraosseous, right tibia\", \"endotracheal tube 8.0, 22 at the lips\", \"transcutaneous pacing, rate 70, 80 mA\", \"nasal cannula, 2 L/min\", \"12-lead ECG\"); never its findings"
+  findings: "what it showed, as stated: an ECG's or a scan's results, or whether the procedure worked (\"sinus tachycardia, no ST elevation\", \"pericardial effusion, no tamponade\", \"capture\", \"rush of air\"); leave it out when none are stated"
   quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported"
 
 vital_signs_fields:
@@ -38,6 +37,7 @@ vital_signs_fields:
   verbal: "for gcs only, besides value: the verbal score (1-5), as a whole JSON number, when stated (\"E2 V3 M4\" is verbal 3)"
   motor: "for gcs only, besides value: the motor score (1-6), as a whole JSON number, when stated (\"E2 V3 M4\" is motor 4)"
   unit: "the unit, when stated, else leave it out"
+  timing: "\"earlier\" for a reading the new segment says was taken before now (\"initial BP was 188 over 111\", \"on arrival her sats were 91\", \"improved from 91%\"); leave it out for a reading taken now"
   quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported"
 
 demographics_fields:
@@ -47,17 +47,21 @@ demographics_fields:
   quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported"
 
 mechanism_of_injury_fields:
-  entity: "a short clinical description of how the injury happened, as the transcript states it — the kind of trauma (blunt, penetrating, burn, blast, ...), what caused it (a fall, a vehicle, an assault, ...) and the circumstances given (height, speed, the patient's position, ...)"
+  entity: "its trauma type from the list above"
+  cause: "what caused the injury, its name from the cause list above"
+  details: "a short clinical description of the circumstances stated, without repeating the cause or the trauma type: what was involved (a ladder, a car, a knife, ...), height, speed, the patient's position or role, what was struck, and what led to it (\"from a ladder of about 3 m, landed on his back\", not \"fall from a ladder\" or \"blunt trauma\"); leave it out when nothing more than the cause is stated"
   quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported"
 
 medical_history_fields:
   entity: "its kind from the list above"
-  quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported; the quotes are the item's content, so quote what states the condition, medication, allergy or symptom itself"
+  member: "whose history it is: \"patient\", or for family history the relative, one of \"mother\", \"father\", \"sibling\", \"child\", \"grandparent\" or \"other_relative\"; never who said it (\"his wife says he's diabetic\" is the patient's); don't leave it out for the patient"
+  value: "the name of the condition, symptom, surgery, medication, allergy or substance used; for a baseline_condition, its standard clinical name with any abbreviation spelled out, even when the transcript uses a lay term or an abbreviation (\"hypertension\" for \"high blood pressure\", \"hyperlipidemia\" for \"high cholesterol\", \"myocardial infarction\" for \"heart attack\", \"pulmonary embolism\" for \"blood clots in the lungs\", \"chronic obstructive pulmonary disease\" for \"COPD\", \"stroke\" for \"CVA\"), and the organ's disease for a vague mention (\"heart disease\" for \"heart problems\"); anything else as said"
+  quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported; quote what states the condition, symptom, surgery, medication, allergy or substance use itself"
 
 patient_condition_fields:
   entity: "its kind from the list above"
-  standard_name: "the condition in standard clinical terms (\"hip pain\", \"nausea\", \"altered level of consciousness\", \"laceration\", \"wrist deformity\", \"pelvic fracture\"); never \"normal ...\" or \"absence of ...\", since such an item is not reported"
   body_site: "the body part or region it is in, as stated (\"right hip\", \"left forearm\"); leave it out when none is stated or it is not in one place"
+  value: "a short clinical description of it, as the transcript states it: the condition in standard clinical terms first, then what is stated about it, such as its character, severity, onset, size or how it has changed (\"hip pain, 8 out of 10, since the fall\", \"nausea\", \"drowsy but answers questions\", \"laceration about 3 cm, bleeding controlled\", \"wrist deformity\"); an injury the crew only suspects says so (\"possible pelvic fracture\"); never \"normal ...\" or \"absence of ...\", since such an item is not reported"
   quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported; the quotes are the item's content, so quote what states the condition itself, including the question it answers when the answer alone does not (\"Where's the pain?\" for \"My back.\")"
 
 # 3. Medication routes — a medication's route must be one of them (schema.py's Medication.ROUTES)
@@ -74,24 +78,90 @@ medication_routes:
   rectal: into the rectum (PR)
   transdermal: through the skin (a patch)
 
-# 4. Intervention categories — the 11 categories the interventions extractor looks for; an
-#    intervention must be one of them (schema.py's Intervention.CATEGORIES)
-intervention_categories:
-  advanced_airway: an invasive airway device placed to secure the airway
-  mechanical_ventilation: breathing delivered and controlled by a ventilator
-  oxygen_therapy: oxygen given by mask or nasal cannula (non-rebreather, nasal prongs) at litres per minute; never a drug or an infusion, and never the ventilator's FiO2
-  chest_decompression: a needle, finger, or tube procedure to relieve or drain the chest
-  ultrasound: a point of care ultrasound scan performed on the patient
-  cardiac_monitoring: attaching the ECG monitor, or recording a 12-lead ECG and its findings; never a set of vital signs or a reading off the monitor
-  electrical_therapy: a synchronized cardioversion or cardiac pacing delivered to the heart
-  vascular_access: placing a line, a peripheral intravenous, intraosseous, central, or arterial line; never giving a drug or fluid through one
-  spinal_motion_restriction: immobilization applied to limit spinal movement
-  blood_product: a blood product transfused to the patient
-  cardiac_arrest_care: resuscitation delivered for cardiac arrest
+# 4. Interventions — the interventions extractor; the entities are its 11 categories, the ones
+#    llm_extraction_service/schema.py's Intervention.ENTITIES accepts
+interventions:
+  entities:
+    advanced_airway: an invasive airway device placed to secure the airway
+    mechanical_ventilation: breathing delivered and controlled by a ventilator
+    oxygen_therapy: oxygen given by mask or nasal cannula (non-rebreather, nasal prongs) at litres per minute; never a drug or an infusion, and never the ventilator's FiO2
+    chest_decompression: a needle, finger, or tube procedure to relieve or drain the chest
+    ultrasound: a point of care ultrasound scan performed on the patient, sometimes referred to as "FAST" or "eFAST" exam
+    cardiac_monitoring: attaching the ECG/EKG monitor, or recording an N-lead ECG and its findings; never a set of vital signs or a reading off the monitor
+    electrical_therapy: a synchronized cardioversion or cardiac pacing delivered to the heart
+    vascular_access: placing or setting up a line, a peripheral intravenous, intraosseous, central, or arterial line
+    spinal_motion_restriction: immobilization applied to limit spinal movement
+    blood_product: a blood product transfused to the patient
+    cardiac_arrest_care: resuscitation delivered for cardiac arrest
 
-# 4a. The category for an item that is not an intervention — not in schema.py's
-#     Intervention.CATEGORIES; the service discards items given it. Listed last in {intervention_list}.
-not_an_intervention: a medication, an infusion or a change to one, a vital sign reading, the patient's condition, a handover or summary, or anything else that is not one of the procedures above; these items are discarded
+# 4a. Medications — the medications extractor; the entities are the medications
+#     llm_extraction_service/schema.py's Medication.ENTITIES accepts (lowercase)
+medications:
+  entities:
+    epinephrine: a medication
+    atropine: a medication
+    adenosine: a medication
+    amiodarone: a medication
+    diltiazem: a medication
+    isoproterenol: a medication
+    metoprolol: a medication
+    labetalol: a medication
+    nitroglycerin: a medication, sometimes referred to by "nitro"
+    furosemide: a medication
+    norepinephrine: a medication
+    phenylephrine: a medication
+    vasopressin: a medication
+    acetylsalicylic_acid: a medication, sometimes referred to by "ASA" or "aspirin"
+    clopidogrel: a medication
+    ticagrelor: a medication
+    heparin: a medication
+    enoxaparin: a medication
+    tenecteplase: a medication
+    tranexamic_acid: a medication, sometimes referred to by "txa"
+    fibrinogen_concentrate: a medication
+    prothrombin_complex_concentrate: a medication, sometimes referred to by "PCC"
+    vitamin_k: a medication
+    fentanyl: a medication, sometimes referred to by "fent"
+    morphine: a medication
+    ketamine: a medication, sometimes referred to by "ket"
+    midazolam: a medication
+    propofol: a medication
+    haloperidol: a medication
+    rocuronium: a medication, sometimes referred to by "roc"
+    succinylcholine: a medication, sometimes referred to by "sux"
+    lidocaine: a medication
+    bupivacaine_with_epinephrine: a medication, the local anesthetic bupivacaine mixed with epinephrine; never plain epinephrine
+    salbutamol: a medication
+    ipratropium: a medication
+    glycopyrrolate: a medication
+    naloxone: a medication
+    lipid_emulsion: a solution, sometimes referred to by "intralipid"
+    insulin: a medication, regular insulin
+    dextrose_50: a solution, 50% dextrose, sometimes referred to by "D50"
+    octreotide: a medication
+    calcium_chloride: a medication
+    calcium_gluconate: a medication
+    magnesium_sulfate: a medication
+    sodium_bicarbonate: a solution
+    potassium_chloride: a solution
+    hypertonic_saline: a solution, 3% saline
+    levetiracetam: a medication, sometimes referred to by "keppa"
+    ondansetron: a medication
+    dimenhydrinate: a medication
+    metoclopramide: a medication
+    diphenhydramine: a medication
+    loperamide: a medication
+    dexamethasone: a medication
+    methylprednisolone: a medication
+    ceftriaxone: a medication
+    oxytocin: a medication
+    misoprostol: a medication
+    carboprost: a medication
+    indomethacin: a medication
+    normal_saline: a solution, 0.9% saline, sometimes referred to by "saline" or "NS"
+    ringers_lactate: a solution
+    dextrose_5_in_water: a solution, 5% dextrose in water, sometimes referred to by "D5W"
+    sterile_water: a solution
 
 # 5. Instructions — shared by every extractor
 instructions:
@@ -101,7 +171,7 @@ instructions:
     - TRANSCRIPT OF THE NEW SEGMENT: the transcribed speech of the new segment. Everything you report comes from it.
   medication_inputs: |
     A long encounter is extracted one transcript segment at a time. Each request gives you two inputs:
-    - PREVIOUS EXTRACTIONS: the medication administrations already extracted from the earlier segments, as a JSON list, oldest first, each with its current state: {"id", "type" ("bolus" or "infusion"), "entity", "standard_name", "dose", "dose_unit", "rate", "rate_unit", "route", "status" ("given", "running" or "stopped")}, leaving out what was never stated; it is [] at the start. It is context only: use it to know which administrations exist, by their id, and what the new segment refers to ("the ketamine", "increase it"), and never extract from it. It may contain mistakes, so never treat its items as examples of what to report.
+    - PREVIOUS EXTRACTIONS: the medication administrations already extracted from the earlier segments, as a JSON list, oldest first, each with its current state: {"id", "type" ("bolus" or "infusion"), "entity", "dose", "dose_unit", "rate", "rate_unit", "route", "status" ("given", "running" or "stopped")}, leaving out what was never stated; it is [] at the start. It is context only: use it to know which administrations exist, by their id, and what the new segment refers to ("the ketamine", "increase it"), and never extract from it. It may contain mistakes, so never treat its items as examples of what to report.
     - TRANSCRIPT OF THE NEW SEGMENT: the transcribed speech of the new segment. Everything you report comes from it.
   quote_rule: Every item must include at least one quote, copied word for word from the new segment, that states it; if you cannot quote the new segment for an item, do not report it.
   extraction_rules: |
@@ -116,7 +186,7 @@ instructions:
 demographics:
   entities:
     age: the patient's age, a number, with unit "years" (or "months" or "days" for an infant)
-    sex: the patient's sex, "male" or "female", with no unit. The patient's sex might not be explicitly stated but still can be extracted. For example, "His back hurts" would be a male patient and "She fell from the stairs" would be a female patient
+    sex: the patient's sex, "male" or "female", with no unit. The patient's sex might not be explicitly stated but still can be extracted from gender specific pronouns (e.g., he/his, she/her, Sir/Mr/Miss/Maam/Mrs). For example, "His back hurts" would be a male patient and "She fell from the stairs" would be a female patient
     weight: the patient's body weight, a number, with its unit as stated, e.g. "kg" or "lb"
     height: the patient's height, a number, with its unit as stated, e.g. "cm" or "ft"
 
@@ -135,19 +205,42 @@ vital_signs:
     gcs: Glasgow Coma Scale (GCS), the total score from 3 to 15 as value, with the eye, verbal and motor scores when stated; when only the three scores are stated, value is their sum
     glucose: blood glucose (sugar, BGL), a number, with its unit as stated, e.g. "mmol/L" or "mg/dL"
 
+# 7a. Mechanism of injury — the mechanism of injury extractor; the entities are its trauma
+#     types and the causes what caused it, the ones llm_extraction_service/schema.py's
+#     MechanismOfInjury accepts (ENTITIES, CAUSES)
+mechanism_of_injury:
+  entities:
+    blunt: an impact or a crushing force without a wound that pierces the body, such as a fall, a vehicle collision, a pedestrian struck, a blow or a kick in an assault, or being crushed
+    penetrating: an object that pierces the skin into the body, such as a gunshot, a stab, a cut with a blade or glass, or an impalement
+    thermal: a burn from heat, flames, a hot liquid or steam, a chemical, electricity or lightning, or an injury from cold
+    blast: an explosion's pressure wave, or what it throws at the patient or the patient against
+  causes:
+    fall: a fall, from standing or from a height ("tripped on the stairs", "fell off a ladder")
+    vehicle_collision: a crash of a vehicle the patient was in or on - a car, truck, motorcycle, bicycle, ATV ("MVC", "rolled the car", "came off his bike")
+    pedestrian_struck: a patient on foot hit by a vehicle ("hit by a car while crossing")
+    assault: an attack with fists, feet or a blunt object ("punched", "kicked", "hit with a bat")
+    gunshot: a wound from a gun ("shot", "GSW")
+    stabbing: a knife or other blade driven into the body ("stabbed")
+    cut: a cut or laceration from a blade, glass or a sharp edge, not a stabbing ("cut his hand on glass")
+    burn: a burn from heat, flames, a hot liquid or steam, a chemical or electricity ("scalded", "house fire")
+    explosion: an explosion or blast ("propane tank exploded")
+    crush: being crushed or pinned under or between heavy objects ("pinned under a tractor")
+    other: any other cause, described in details
+
 # 8. Medical history — the medical history extractor; the entities are the ones
 #    llm_extraction_service/schema.py's MedicalHistory accepts
 medical_history:
   entities:
-    family_history: a condition in the patient's family ("his dad had a heart attack")
-    patient_history: the patient's own past conditions, surgeries, allergies, or medications they took before this incident ("he's diabetic", "takes metformin"); a drug the crew gives is never medical history
+    baseline_condition: a clinical syndrome the patient has or had before this incident - a named disease, disorder or injury, or a clinical state such as pregnancy, whether ongoing, resolved or treated, however recently it began ("he's diabetic", "high blood pressure", "COPD", "migraines", "heart problems", "had a stroke last week", "broke her hip two years ago", "she's pregnant"), or one a relative has or had ("his dad had a heart attack")
+    prior_symptom: a symptom or sign, not named as a syndrome, that the transcript says the patient had before this incident, whether long-standing or recent ("chronic back pain", "she falls a lot", "slurred speech since her stroke", "a cough for a few days", "got dizzy, then fell"); a symptom with no onset stated before the incident is the patient's current condition, never medical history, and so is a symptom that is the reason for the call
+    surgery: an operation or procedure the patient had before this incident, including an ongoing procedure or an implanted or worn device ("had his appendix out", "a stent put in two years ago", "hip replacement", "on dialysis", "has a pacemaker", "uses a prosthetic leg")
+    medication: a medication the patient takes or took before this incident ("takes metformin", "on blood thinners"); a drug the crew gives is never medical history
+    allergy: something the patient is allergic to, or a drug the patient can't take ("allergic to penicillin", "it was prescribed but I can't take it"); such a drug is an allergy only, never also a medication
+    substance_use: the patient's use of alcohol, recreational drugs or tobacco, habitual or just before the incident ("smokes a pack a day", "drank 3 bottles of beer"); its value is "alcohol" for any drink (beer, wine, liquor, "drinking"), "tobacco" for any smoking, vaping or nicotine, and for a drug the name the transcript uses for it, as said ("acid", "weed", "crack", "heroin"), never another name for it; one substance per item ("weed or alcohol" is two items); food, water, coffee, tea and other drinks without alcohol are not substance use
 
 # 9. Patient condition — the patient condition extractor; the entities are the ones
 #     llm_extraction_service/schema.py's PatientCondition accepts
 patient_condition:
   entities:
-    complaint: a symptom the patient reports, such as pain and where it is ("my hip hurts", "I feel sick")
-    mental_status: the patient's level of consciousness, orientation or behaviour, described in words ("drowsy", "combative", "only responds to pain", "doesn't know where she is")
-    finding: an abnormal sign the crew sees, hears or feels when assessing the patient ("a cut over the eye", "the wrist looks deformed", "bruising on the right flank")
-    suspected_injury: an injury, or an injured body region, the crew suspects or is treating as injured until cleared, including their working impression ("possible spinal injury", "query pelvic fracture")
+    symptom: damage or abnormality about the patient's current state, whether the patient reports it or the crew observes or suspects it - a wound (a laceration, an abrasion, a gunshot or stab wound, a burn), bleeding, bruising or a hematoma, swelling, a deformity, a fracture or dislocation, an impaled object - including the crew's working impression of an injury ("a cut over the eye", "the wrist looks deformed", "bruising on the right flank", "possible spinal injury", "query pelvic fracture"), pain, and tenderness, nausea, dizziness, numbness or weakness, abnormal breathing, skin colour and temperature, pulses, pupils, and the level of consciousness, orientation and behaviour ("my hip hurts", "I feel sick", "he's pale and clammy", "she's breathing fast", "drowsy", "doesn't know where she is")
 

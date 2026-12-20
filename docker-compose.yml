@@ -40,7 +40,7 @@ services:
     build:
       context: .
       dockerfile: asr_service/Dockerfile
-    # restart: unless-stopped
+    restart: unless-stopped
     # SIGTERM makes the service finish the current session's remaining audio before exiting.
     stop_grace_period: 30s
     env_file:
@@ -208,7 +208,7 @@ services:
     build:
       context: .
       dockerfile: dashboard/Dockerfile
-    restart: unless-stopped
+   # restart: unless-stopped
     env_file:
       - path: .env
         required: false

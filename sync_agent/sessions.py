@@ -27,8 +27,8 @@ OUTPUTS = {  # by the service name session.json lists
     "llm_extraction_service": ("extractions/extractions", "extraction"),
     "video_service": ("video/wounds", "wound detection"),
 }
-# Where the extraction service writes the ePCR: <category>.json, medication_administrations.json
-# and progress.json (see llm_extraction_service/schema.py).
+# Where the extraction service writes the ePCR: <category>.json, medication_administrations.json,
+# the aggregate_*.json files and progress.json (see llm_extraction_service/schema.py).
 EXTRACTIONS_DIR = Path("extractions")
 # Where a model writes its predicted wound images, inside a session's directory.
 WOUNDS_DIR = Path("video") / "wounds"
