@@ -9,7 +9,7 @@ Most segments have no medication action: return {"extractions": []} for them.
 
 {medication_inputs}
 
-A medication is {medications_def}. Oxygen, blood products and the procedures of these intervention categories are not medications: {intervention_categories}.
+A medication is {medications_def}. The patient's own regular medication, or saline used to clean or irrigate a wound, oxygen, blood products and the procedures of these intervention categories are not medications: {intervention_categories}.
 
 Its entity is one of these medications; a medication not in this list is not reported:
 {medications_entity_list}

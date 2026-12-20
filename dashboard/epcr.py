@@ -25,8 +25,10 @@ from typing import Any
 
 CATEGORIES = ("medications", "interventions", "vital_signs", "mechanism_of_injury",
               "demographics", "medical_history", "patient_condition")
-HISTORY_KINDS: dict[str | None, str] = {"condition": "Conditions", "surgery": "Surgeries", "medication": "Medications",
-                                        "allergy": "Allergies", "substance_use": "Substance use"}
+HISTORY_KINDS: dict[str | None, str] = {"baseline_condition": "Baseline conditions", "prior_symptom": "Prior symptoms",
+                                        "surgery": "Surgeries", "medication": "Medications",
+                                        "allergy": "Allergies", "substance_use": "Substance use",
+                                        "condition": "Baseline conditions"}  # sessions from before the rename
 FAMILY_HISTORY = "Family history"  # the group of a relative's history (member other than the patient)
 CONDITION_KINDS: dict[str | None, str] = {"symptom": "Symptom"}
 
@@ -93,7 +95,8 @@ def _medications(administrations: Any, now: float | None) -> list[dict]:
             continue
         events = [e for e in a.get("events") or [] if isinstance(e, dict)]
         start = next((e.get("time") for e in events if e.get("time") is not None), None)
-        texts, times = _quotes(a)
+        # Each event (action) has its own quotes; sessions from before that have them on the administration.
+        texts, times = _quotes({"quotes": [q for e in events for q in e.get("quotes") or []] or a.get("quotes")})
         infusion = a.get("type") == "infusion"
         stopped = next((e.get("time") for e in events if e.get("action") == "stopped"), None)
         end = stopped if stopped is not None else (now if infusion and a.get("status") == "running" else None)

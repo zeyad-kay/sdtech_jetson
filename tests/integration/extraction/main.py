@@ -30,8 +30,9 @@ must say {"status": "ok"}), and checks:
 Then it logs a score that never fails the test. It compares all the extracted items
 with extraction/ground_truth/<category>.json, which holds records like the service's
 (segment numbers follow inputs/segments.json), and medications by administration, from
-ground_truth/medication_administrations.json (schema.merge_medications of its
-medications.json), as the service writes them. Demographics are scored on the patient as a
+ground_truth/medication_administrations.json, in the form the service writes them, each event
+(action) with its own quotes (the ground truth has no medications.json: its administrations
+are edited directly). Demographics are scored on the patient as a
 whole, not per segment: ground_truth/aggregate_demographics.json, {"age": 22, "sex": "female",
 "weight": 70, "weight_unit": "kg"} (the demographics known; age in years), against the
 service's aggregate_demographics.json (each demographic's value by majority; without it, the
@@ -43,8 +44,8 @@ service's aggregate_mechanism_of_injury.json (without it, the latest item): one 
 when both give one, agreeing on the kind when the entity is the same and on the value when the
 cause is, and on the details ("details_agreement") when they say the same (as contents do,
 below). The medical history is scored as a whole too: ground_truth/aggregate_medical_history.json,
-[{"entity": "condition", "value": "type 2 diabetes"}, {"entity": "condition", "member":
-"father", "value": "heart attack at 50"}, ...] (member left out for the patient; [] when none
+[{"entity": "baseline_condition", "member": "patient", "value": "type 2 diabetes"}, {"entity": "baseline_condition",
+"member": "father", "value": "heart attack"}, ...] (a missing member is the patient's; [] when none
 is stated), against the service's aggregate_medical_history.json (without it, every item of its
 records): items paired one to one when their contents say the same (as below, but across the
 whole case), agreeing on the kind when the entity and the member are the same. Every other category is scored on its own, by its own rule (SCORERS). In every category, items are paired one to one, and only with an item of
@@ -296,11 +297,18 @@ def bad_categories(extractions: Any) -> list[str]:
             if not (isinstance(extractions.get(c), list) and all(is_record(r) for r in extractions[c]))]
 
 
+def administration(a: dict) -> dict:
+    """An administration as an item: with "quotes", all its events' quotes in order (or, written
+    before events had their own, the administration's)."""
+    events = [q for e in a.get("events") or [] if isinstance(e, dict) for q in e.get("quotes") or []]
+    return {**a, "quotes": events or a.get("quotes") or []}
+
+
 def extracted(extractions: dict, category: str) -> list[dict]:
     """All the items of a category's records, in order. For medications, the administrations
     when there are any (each with all its actions' quotes), since the records hold actions."""
     if category == "medications" and ADMINISTRATIONS in extractions:
-        return [a for a in extractions[ADMINISTRATIONS] if isinstance(a, dict)]
+        return [administration(a) for a in extractions[ADMINISTRATIONS] if isinstance(a, dict)]
     return [it for r in extractions.get(category) or [] for it in r.get("extractions") or [] if isinstance(it, dict)]
 
 
@@ -326,7 +334,7 @@ def segmented(extractions: dict, category: str) -> list[tuple[int | None, dict]]
     medication administration the segment of its first action (None when it has none)."""
     if category == "medications" and ADMINISTRATIONS in extractions:
         return [(min((e["segment"] for e in a.get("events") or []
-                      if isinstance(e, dict) and isinstance(e.get("segment"), int)), default=None), a)
+                      if isinstance(e, dict) and isinstance(e.get("segment"), int)), default=None), administration(a))
                 for a in extractions[ADMINISTRATIONS] if isinstance(a, dict)]
     return [(r.get("segment"), it) for r in extractions.get(category) or []
             for it in r.get("extractions") or [] if isinstance(it, dict)]
@@ -492,10 +500,11 @@ def score_category(truth: dict, extractions: dict, category: str) -> dict:
 
 def score(extractions: dict, truth_dir: Path, categories: tuple[str, ...] = CATEGORIES) -> dict | None:
     """Logs how the extracted items of categories compare with the ground truth in truth_dir
-    (<category>.json each, records like the service's), each category scored on its own
+    (<category>.json each, records like the service's, and medication_administrations.json for
+    medications), each category scored on its own
     (score_category), and returns it as the metrics (see metrics()); None if there is no
     ground truth."""
-    if not any((truth_dir / f"{c}.json").is_file() for c in (*CATEGORIES, AGGREGATE_DEMOGRAPHICS, AGGREGATE_MECHANISM, AGGREGATE_HISTORY)):
+    if not any((truth_dir / f"{c}.json").is_file() for c in (*CATEGORIES, ADMINISTRATIONS, AGGREGATE_DEMOGRAPHICS, AGGREGATE_MECHANISM, AGGREGATE_HISTORY)):
         log.info(f"score: no ground truth in {truth_dir}")
         return None
     truth = load_extractions(truth_dir)

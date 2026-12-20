@@ -1,15 +1,24 @@
-"""schema: a medical history item is one of the kinds in prompts/_shared.yaml, and member says whose
-history it is: the patient when not given, or a relative (other words for one are taken as it). A
-mechanism of injury's cause is one of the causes there (other names for one are taken as it), and
-its details are optional. A vital sign reading's timing is "earlier" for one taken before it was
-said, and left out for one taken now."""
+"""schema: a medical history item is one of the kinds in prompts/_shared.yaml (a baseline condition
+or a prior symptom), a substance use's value is "alcohol" for any drink and "tobacco" for any
+smoking, and member says whose history it is: the patient when not given, or a relative (other
+words for one are taken as it). A mechanism of injury's cause is one of the causes there (other
+names for one are taken as it), and its details are optional. A vital sign reading's timing is
+"earlier" for one taken before it was said, and left out for one taken now. The medical history
+prompt's examples give every item's member, the patient's included, as the prompt asks."""
+import json
+from pathlib import Path
+
 import pytest
+import yaml
 
 from llm_extraction_service import schema
+from llm_extraction_service.model import QwenExtractor
+
+PROMPTS = Path(__file__).resolve().parents[3] / "llm_extraction_service" / "prompts"
 
 
 def item(**fields) -> dict:
-    return {"entity": "condition", "value": "diabetes", "quotes": [{"text": "he's diabetic", "time": 1.0}], **fields}
+    return {"entity": "baseline_condition", "value": "diabetes", "quotes": [{"text": "he's diabetic", "time": 1.0}], **fields}
 
 
 def test_member_is_the_patient_when_not_given() -> None:
@@ -28,6 +37,65 @@ def test_a_relative_is_normalized_to_its_member(said: str, member: str) -> None:
 def test_a_spouse_or_unknown_member_is_rejected() -> None:
     items, errors = schema.validate("medical_history", [item(member="spouse"), item(member="neighbour")])
     assert items == [] and len(errors) == 2
+
+
+def test_the_history_prompts_examples_give_every_items_member() -> None:
+    prompt = QwenExtractor._load_prompts(str(PROMPTS / "separated"))["medical_history"]
+    examples = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"extractions"')]
+    items = [it for example in examples for it in example["extractions"]]
+    assert items, "the medical history prompt has no example items"
+    assert [it for it in items if "member" not in it] == []
+    assert {it["member"] for it in items} >= {"patient"}
+
+
+def test_the_yaml_lists_exactly_the_schemas_history_kinds() -> None:
+    shared = yaml.safe_load((PROMPTS / "_shared.yaml").read_text())
+    assert list(shared["medical_history"]["entities"]) == list(schema.MedicalHistory.ENTITIES)
+
+
+@pytest.mark.parametrize("entity", ["baseline_condition", "prior_symptom", "Prior symptom", "baseline condition"])
+def test_a_baseline_condition_or_a_prior_symptom_is_a_kind(entity: str) -> None:
+    items, errors = schema.validate("medical_history", [item(entity=entity)])
+    assert errors == [] and items[0]["entity"] == entity.lower().replace(" ", "_")
+
+
+def test_the_history_prompts_examples_leave_out_a_current_symptom() -> None:
+    prompt = QwenExtractor._load_prompts(str(PROMPTS / "separated"))["medical_history"]
+    examples = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"extractions"')]
+    items = [it for example in examples for it in example["extractions"]]
+    assert {it["entity"] for it in items} >= {"baseline_condition", "prior_symptom"}
+    assert "neck pain" in prompt and not [it for it in items if "neck" in it["value"]]
+
+
+@pytest.mark.parametrize("said, value", [("beers", "alcohol"), ("Hennessy", "alcohol"), ("alcohol dependence", "alcohol"),
+                                         ("drinking", "alcohol"), ("cigarettes", "tobacco"), ("nicotine use", "tobacco"),
+                                         ("vaping", "tobacco"), ("heroin", "heroin"), ("crack", "crack"),
+                                         ("alcohol and acid use", "alcohol and acid use")])
+def test_a_drink_is_alcohol_and_smoking_is_tobacco(said: str, value: str) -> None:
+    items, errors = schema.validate("medical_history", [item(entity="substance_use", value=said)])
+    assert errors == [] and items[0]["value"] == value
+
+
+def test_only_substance_use_is_named_by_its_class() -> None:
+    items, errors = schema.validate("medical_history", [item(entity="medication", value="nicotine patch"),
+                                                        item(entity="allergy", value="wine")])
+    assert errors == [] and [it["value"] for it in items] == ["nicotine patch", "wine"]
+
+
+def test_the_history_prompts_example_names_a_drink_alcohol() -> None:
+    prompt = QwenExtractor._load_prompts(str(PROMPTS / "separated"))["medical_history"]
+    examples = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"extractions"')]
+    uses = [it for example in examples for it in example["extractions"] if it["entity"] == "substance_use"]
+    assert uses and {it["value"] for it in uses} == {"alcohol"}
+
+
+def test_the_history_prompts_example_names_a_condition_clinically() -> None:
+    prompt = QwenExtractor._load_prompts(str(PROMPTS / "separated"))["medical_history"]
+    examples = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"extractions"')]
+    conditions = {it["value"] for example in examples for it in example["extractions"]
+                  if it["entity"] == "baseline_condition"}
+    assert {"hypertension", "myocardial infarction"} <= conditions
+    assert not conditions & {"high blood pressure", "heart attack"}
 
 
 def test_family_history_is_a_member_not_a_kind() -> None:

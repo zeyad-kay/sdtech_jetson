@@ -1,11 +1,11 @@
 # 1. Entity-type definitions — what each extractor collects
 definitions:
-  medications: any medication, solution or fluid administered, flushed or pushed to the patient during this encounter
+  medications: a drug or fluid the crew gives the patient during this encounter, by any route - a dose given at once (pushed, injected, swallowed, inhaled), a flush, or an infusion or drip started; never a drug only drawn up and not yet given, or a fluid used only to dilute another drug ("ketamine 200 in 100 of saline" is ketamine, not saline)
   interventions: a procedure performed on the patient during this encounter, the procedure is restricted to a set of categories
   vital_signs: a measurement, scale or score of the body's essential physiological and neurological functions
   mechanism_of_injury: the environmental or physical forces that acted upon one or multiple body parts to produce trauma
   demographics: the patient's age, sex, height, and weight
-  medical_history: the patient's past medical history, home medications, allergies and substance use, the conditions and symptoms the patient already has before the injury, and the medical history of the patient's relatives
+  medical_history: the patient's past medical history, home medications, allergies and substance use, the clinical syndromes the patient has or had and the symptoms the patient already had before the incident, and the medical history of the patient's relatives
   patient_condition: the patient's current state as assessed during this encounter, from the injury and what it causes - the injuries found or suspected, and the symptoms the patient reports or the crew observes
 
 # 2. Fields — one section per extractor, <category>_fields, named after its prompt
@@ -54,9 +54,9 @@ mechanism_of_injury_fields:
 
 medical_history_fields:
   entity: "its kind from the list above"
-  member: "whose history it is: \"patient\", or for family history the relative, one of \"mother\", \"father\", \"sibling\", \"child\", \"grandparent\" or \"other_relative\"; never who said it (\"his wife says he's diabetic\" is the patient's); leave it out for the patient"
-  value: "a short summary in clinical terms of what the new segment states about it: the condition, surgery, medication, allergy or substance, with the specifics stated, such as a drug's dose or how often it is taken, or how long ago (\"allergic to penicillin\", \"diabetes, not on medication\", \"albuterol as needed\", \"heart attack at 50\"); only what is stated"
-  quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported; quote what states the condition, medication, allergy or symptom itself"
+  member: "whose history it is: \"patient\", or for family history the relative, one of \"mother\", \"father\", \"sibling\", \"child\", \"grandparent\" or \"other_relative\"; never who said it (\"his wife says he's diabetic\" is the patient's); don't leave it out for the patient"
+  value: "the name of the condition, symptom, surgery, medication, allergy or substance used; for a baseline_condition, its standard clinical name with any abbreviation spelled out, even when the transcript uses a lay term or an abbreviation (\"hypertension\" for \"high blood pressure\", \"hyperlipidemia\" for \"high cholesterol\", \"myocardial infarction\" for \"heart attack\", \"pulmonary embolism\" for \"blood clots in the lungs\", \"chronic obstructive pulmonary disease\" for \"COPD\", \"stroke\" for \"CVA\"), and the organ's disease for a vague mention (\"heart disease\" for \"heart problems\"); anything else as said"
+  quotes: "a list of one or more quotes, as plain strings in order of occurrence; each is one continuous stretch of the new segment's transcript that gives information about the entity, whether or not it names it, copied word for word, never joined from separate parts and never from the previous extractions; an item with no such quote is not reported; quote what states the condition, symptom, surgery, medication, allergy or substance use itself"
 
 patient_condition_fields:
   entity: "its kind from the list above"
@@ -93,51 +93,75 @@ interventions:
     spinal_motion_restriction: immobilization applied to limit spinal movement
     blood_product: a blood product transfused to the patient
     cardiac_arrest_care: resuscitation delivered for cardiac arrest
-  # The entity for an item that is not an intervention: not one of the entities, so the service
-  # discards items given it. Listed last in {interventions_entity_list}.
-  not_an_intervention: a medication, an infusion or a change to one, a vital sign reading, the patient's condition, a handover or summary, or anything else that is not one of the procedures above; these items are discarded
 
 # 4a. Medications — the medications extractor; the entities are the medications
 #     llm_extraction_service/schema.py's Medication.ENTITIES accepts (lowercase)
 medications:
   entities:
+    epinephrine: a medication
     atropine: a medication
+    adenosine: a medication
+    amiodarone: a medication
+    diltiazem: a medication
+    isoproterenol: a medication
+    metoprolol: a medication
+    labetalol: a medication
+    nitroglycerin: a medication, sometimes referred to by "nitro"
+    furosemide: a medication
+    norepinephrine: a medication
+    phenylephrine: a medication
+    vasopressin: a medication
+    acetylsalicylic_acid: a medication, sometimes referred to by "ASA" or "aspirin"
+    clopidogrel: a medication
+    ticagrelor: a medication
+    heparin: a medication
+    enoxaparin: a medication
+    tenecteplase: a medication
+    tranexamic_acid: a medication, sometimes referred to by "txa"
+    fibrinogen_concentrate: a medication
+    prothrombin_complex_concentrate: a medication, sometimes referred to by "PCC"
+    vitamin_k: a medication
+    fentanyl: a medication, sometimes referred to by "fent"
+    morphine: a medication
+    ketamine: a medication, sometimes referred to by "ket"
+    midazolam: a medication
+    propofol: a medication
+    haloperidol: a medication
+    rocuronium: a medication, sometimes referred to by "roc"
+    succinylcholine: a medication, sometimes referred to by "sux"
+    lidocaine: a medication
+    bupivacaine_with_epinephrine: a medication, the local anesthetic bupivacaine mixed with epinephrine; never plain epinephrine
+    salbutamol: a medication
+    ipratropium: a medication
+    glycopyrrolate: a medication
+    naloxone: a medication
+    lipid_emulsion: a solution, sometimes referred to by "intralipid"
+    insulin: a medication, regular insulin
+    dextrose_50: a solution, 50% dextrose, sometimes referred to by "D50"
+    octreotide: a medication
     calcium_chloride: a medication
     calcium_gluconate: a medication
-    cefazolin: a medication
-    ceftriaxone: a medication
-    dexamethasone: a medication
-    dimenhydrinate: a medication
-    ephedrine: a medication
-    epinephrine: a medication
-    fentanyl: a medication, sometimes referred to by "fent"
-    hydromorphone: a medication
-    hypertonic_saline: a solution
-    ipratropium_bromide: a medication
-    ketamine: a medication, sometimes referred to by "ket"
-    levetiracetam: a medication, sometimes referred to by "keppa"
-    lidocaine: a medication
-    lorazepam: a medication
     magnesium_sulfate: a medication
-    mannitol: a medication
-    metoclopramide: a medication
-    midazolam: a medication
-    morphine: a medication
-    naloxone: a medication
-    norepinephrine: a medication
-    normal_saline: a solution, sometimes referred to by "saline" or "NS"
-    ondansetron: a medication
-    phenylephrine: a medication
-    potassium_chloride: a solution
-    propofol: a medication
-    propranolol: a medication
-    ringers_lactate: a solution
-    rocuronium: a medication, sometimes referred to by "roc"
-    salbutamol: a medication
     sodium_bicarbonate: a solution
-    succinyl_choline: a medication
-    tranexamic_acid: a medication, sometimes referred to by "txa"
-    vasopressin: a medication
+    potassium_chloride: a solution
+    hypertonic_saline: a solution, 3% saline
+    levetiracetam: a medication, sometimes referred to by "keppa"
+    ondansetron: a medication
+    dimenhydrinate: a medication
+    metoclopramide: a medication
+    diphenhydramine: a medication
+    loperamide: a medication
+    dexamethasone: a medication
+    methylprednisolone: a medication
+    ceftriaxone: a medication
+    oxytocin: a medication
+    misoprostol: a medication
+    carboprost: a medication
+    indomethacin: a medication
+    normal_saline: a solution, 0.9% saline, sometimes referred to by "saline" or "NS"
+    ringers_lactate: a solution
+    dextrose_5_in_water: a solution, 5% dextrose in water, sometimes referred to by "D5W"
+    sterile_water: a solution
 
 # 5. Instructions — shared by every extractor
 instructions:
@@ -207,11 +231,12 @@ mechanism_of_injury:
 #    llm_extraction_service/schema.py's MedicalHistory accepts
 medical_history:
   entities:
-    condition: a disease, chronic condition or symptom the patient had before this incident ("he's diabetic", "high blood pressure", "had a stroke last year", "a cough for a week"), or one a relative has or had ("his dad had a heart attack")
-    surgery: an operation or procedure the patient had before this incident ("had his appendix out", "a stent put in two years ago")
+    baseline_condition: a clinical syndrome the patient has or had before this incident - a named disease, disorder or injury, or a clinical state such as pregnancy, whether ongoing, resolved or treated, however recently it began ("he's diabetic", "high blood pressure", "COPD", "migraines", "heart problems", "had a stroke last week", "broke her hip two years ago", "she's pregnant"), or one a relative has or had ("his dad had a heart attack")
+    prior_symptom: a symptom or sign, not named as a syndrome, that the transcript says the patient had before this incident, whether long-standing or recent ("chronic back pain", "she falls a lot", "slurred speech since her stroke", "a cough for a few days", "got dizzy, then fell"); a symptom with no onset stated before the incident is the patient's current condition, never medical history, and so is a symptom that is the reason for the call
+    surgery: an operation or procedure the patient had before this incident, including an ongoing procedure or an implanted or worn device ("had his appendix out", "a stent put in two years ago", "hip replacement", "on dialysis", "has a pacemaker", "uses a prosthetic leg")
     medication: a medication the patient takes or took before this incident ("takes metformin", "on blood thinners"); a drug the crew gives is never medical history
-    allergy: something the patient is allergic to ("allergic to penicillin")
-    substance_use: the patient's use of alcohol, recreational drugs or tobacco, habitual or just before the incident ("smokes a pack a day", "drank 3 bottles of beer")
+    allergy: something the patient is allergic to, or a drug the patient can't take ("allergic to penicillin", "it was prescribed but I can't take it"); such a drug is an allergy only, never also a medication
+    substance_use: the patient's use of alcohol, recreational drugs or tobacco, habitual or just before the incident ("smokes a pack a day", "drank 3 bottles of beer"); its value is "alcohol" for any drink (beer, wine, liquor, "drinking"), "tobacco" for any smoking, vaping or nicotine, and for a drug the name the transcript uses for it, as said ("acid", "weed", "crack", "heroin"), never another name for it; one substance per item ("weed or alcohol" is two items); food, water, coffee, tea and other drinks without alcohol are not substance use
 
 # 9. Patient condition — the patient condition extractor; the entities are the ones
 #     llm_extraction_service/schema.py's PatientCondition accepts

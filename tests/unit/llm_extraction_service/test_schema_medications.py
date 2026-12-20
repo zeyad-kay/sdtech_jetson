@@ -22,7 +22,7 @@ def test_a_listed_medication_is_kept():
 
 
 @pytest.mark.parametrize("stated, entity", [("Tranexamic acid", "tranexamic_acid"), ("Normal saline", "normal_saline"),
-                                            ("Fentanyl", "fentanyl"), ("succinyl-choline", "succinyl_choline")])
+                                            ("Fentanyl", "fentanyl"), ("Vitamin K", "vitamin_k")])
 def test_an_entity_is_normalized_to_its_listed_name(stated, entity):
     items, errors = given(stated)
     assert errors == []
@@ -58,3 +58,15 @@ def test_a_yaml_medication_list_that_differs_from_the_schemas_is_an_error():
     shared["medications"]["entities"]["aspirin"] = "a medication"
     with pytest.raises(ValueError, match="medications.entities"):
         QwenExtractor._prompt_fragments(shared)
+
+
+def test_each_administration_event_keeps_its_own_quotes():
+    records = [{"segment": 1, "extractions": [{"action": "started", "id": "norepinephrine-1", "entity": "norepinephrine", "rate": 5,
+                                               "quotes": [{"text": "start the norad at 5", "time": 10.0}]}]},
+               {"segment": 2, "extractions": [{"action": "rate_changed", "ref": "norepinephrine-1", "rate": 8,
+                                               "quotes": [{"text": "up to 8", "time": 30.0}, {"text": "norad at 8", "time": 32.0}]}]}]
+    [admin] = schema.merge_medications(records)
+    assert "quotes" not in admin
+    assert [(e["segment"], e["action"], e["time"], [q["text"] for q in e["quotes"]]) for e in admin["events"]] == [
+        (1, "started", 10.0, ["start the norad at 5"]), (2, "rate_changed", 30.0, ["up to 8", "norad at 8"])]
+    assert admin["rate"] == 8 and admin["status"] == "running"

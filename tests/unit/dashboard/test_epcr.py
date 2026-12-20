@@ -35,13 +35,13 @@ def test_a_relatives_history_is_grouped_as_family_history() -> None:
     def history(entity: str, value: str, member=None) -> dict:
         it = {"entity": entity, "value": value, "quotes": [{"text": value, "time": 1.0}]}
         return {**it, "member": member} if member else it
-    records = [{"segment": 1, "extractions": [history("condition", "diabetes", "patient"),
-                                              history("condition", "heart attack at 50", "father"),
+    records = [{"segment": 1, "extractions": [history("baseline_condition", "diabetes", "patient"),
+                                              history("baseline_condition", "heart attack at 50", "father"),
                                               history("allergy", "penicillin")]}]
     epcr_ = epcr.build({"progress": PROGRESS, "medical_history": records})
     assert epcr_ is not None
     assert [(h["kind"], h["note"]) for h in epcr_["medical_history"]] == [
-        ("Conditions", "diabetes"), ("Family history", "Father: heart attack at 50"), ("Allergies", "penicillin")]
+        ("Baseline conditions", "diabetes"), ("Family history", "Father: heart attack at 50"), ("Allergies", "penicillin")]
 
 
 def test_the_latest_mechanism_of_injury_is_kept_with_its_cause_and_details() -> None:
@@ -69,15 +69,28 @@ def test_the_mechanism_comes_from_the_aggregate_when_there_is_one() -> None:
 
 
 def test_the_history_comes_from_the_aggregate_when_there_is_one() -> None:
-    records = [{"segment": 2, "extractions": [{"entity": "condition", "value": "diabetes",
+    records = [{"segment": 2, "extractions": [{"entity": "baseline_condition", "value": "diabetes",
                                                "quotes": [{"text": "diabetic", "time": 5.0}]}]},
-               {"segment": 6, "extractions": [{"entity": "condition", "value": "type 2 diabetes",
+               {"segment": 6, "extractions": [{"entity": "baseline_condition", "value": "type 2 diabetes",
                                                "quotes": [{"text": "type 2", "time": 30.0}]}]}]
-    aggregate = [{"entity": "condition", "member": "patient", "value": "type 2 diabetes", "support": 2,
+    aggregate = [{"entity": "baseline_condition", "member": "patient", "value": "type 2 diabetes", "support": 2,
                   "segments": [2, 6], "quotes": [{"text": "diabetic", "time": 5.0}, {"text": "type 2", "time": 30.0}]}]
     epcr_ = epcr.build({"progress": PROGRESS, "medical_history": records, "aggregate_medical_history": aggregate})
     assert epcr_ is not None
     [h] = epcr_["medical_history"]
-    assert (h["value"], h["quotes"], h["time"], h["kind"]) == ("type 2 diabetes", ["diabetic", "type 2"], 5.0, "Conditions")
+    assert (h["value"], h["quotes"], h["time"], h["kind"]) == ("type 2 diabetes", ["diabetic", "type 2"], 5.0, "Baseline conditions")
     without = epcr.build({"progress": PROGRESS, "medical_history": records})
     assert without is not None and [h["value"] for h in without["medical_history"]] == ["diabetes", "type 2 diabetes"]
+
+
+def test_a_medication_gets_the_quotes_of_all_its_events() -> None:
+    admin = {"id": "norepinephrine-1", "type": "infusion", "entity": "norepinephrine", "rate": 8, "status": "running",
+             "events": [{"segment": 1, "action": "started", "time": 10.0, "rate": 5,
+                         "quotes": [{"text": "start the norad at 5", "time": 10.0}]},
+                        {"segment": 2, "action": "rate_changed", "time": 22.0, "rate": 8,
+                         "quotes": [{"text": "up to 8", "time": 22.0}]}]}
+    epcr_ = epcr.build({"progress": PROGRESS, "medication_administrations": [admin]})
+    assert epcr_ is not None
+    [med] = epcr_["medications"]
+    assert med["quotes"] == ["start the norad at 5", "up to 8"] and med["times"] == [10.0, 22.0]
+    assert med["start_time"] == 10.0 and [r["rate"] for r in med["rate_changes"]] == ["5", "8"]

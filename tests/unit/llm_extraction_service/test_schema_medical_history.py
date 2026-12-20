@@ -25,8 +25,8 @@ def test_a_restatement_joins_its_item_with_the_fullest_value() -> None:
 
 def test_items_are_the_same_only_when_one_names_all_the_other_does() -> None:
     merged = schema.merge_medical_history([
-        record(1, item("condition", "type 1 diabetes"), item("condition", "diabetes")),
-        record(2, item("condition", "type 2 diabetes"),
+        record(1, item("baseline_condition", "type 1 diabetes"), item("baseline_condition", "diabetes")),
+        record(2, item("baseline_condition", "type 2 diabetes"),
                item("medication", "takes lisinopril, may have missed this morning's dose"),
                item("medication", "takes atorvastatin, may have missed this morning's dose"))])
     # "diabetes" joins the first diabetes it names; the two drugs share only their circumstances.
@@ -38,17 +38,17 @@ def test_items_are_the_same_only_when_one_names_all_the_other_does() -> None:
 
 def test_kind_and_member_keep_items_apart() -> None:
     merged = schema.merge_medical_history([
-        record(1, item("condition", "diabetes"), item("condition", "diabetes", member="father")),
+        record(1, item("baseline_condition", "diabetes"), item("baseline_condition", "diabetes", member="father")),
         record(2, item("allergy", "allergic to penicillin"), item("medication", "penicillin"))])
     assert [(m["entity"], m["member"], m["value"]) for m in merged] == [
-        ("condition", "patient", "diabetes"), ("condition", "father", "diabetes"),
+        ("baseline_condition", "patient", "diabetes"), ("baseline_condition", "father", "diabetes"),
         ("allergy", "patient", "allergic to penicillin"), ("medication", "patient", "penicillin")]
 
 
 def test_stop_words_and_endings_do_not_tell_items_apart() -> None:
     merged = schema.merge_medical_history([
         record(1, item("allergy", "penicillin allergy")), record(3, item("allergy", "allergic to penicillin")),
-        record(5, item("condition", "history of seizures")), record(6, item("condition", "seizure"))])
+        record(5, item("baseline_condition", "history of seizures")), record(6, item("baseline_condition", "seizure"))])
     assert [(m["value"], m["segments"]) for m in merged] == [
         ("allergic to penicillin", [1, 3]), ("seizure", [5, 6])]
 

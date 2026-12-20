@@ -534,7 +534,7 @@ function renderInjuries(model) {
 
 // ── medical history ─────────────────────────────────────────────────────────
 
-const HISTORY_ORDER = ["Allergies", "Medications", "Conditions", "Surgeries", "Substance use", "Family history"];
+const HISTORY_ORDER = ["Allergies", "Medications", "Baseline conditions", "Prior symptoms", "Surgeries", "Substance use", "Family history"];
 
 function renderHistory(model) {
   const box = $("history-groups");

@@ -620,15 +620,18 @@ DEMOGRAPHICS: dict[str, type] = {cls.ENTITY: cls for cls in (Age, Sex, Weight, H
 
 @dataclass(kw_only=True)
 class MedicalHistory:
-    """One item of a person's history: its kind (entity: a past condition, surgery, home
-    medication, allergy or substance use), whose it is (member: the patient, or a relative for
-    family history; "patient" when not given), and a summary of what is stated about it (value,
-    e.g. "allergic to penicillin", "heart attack at 50"). member is whose history it is, never who
-    gave it: "his wife says he's diabetic" is the patient's. The kinds have the same fields, so
-    they share this class. The ENTITIES must match medical_history.entities in
-    prompts/_shared.yaml."""
+    """One item of a person's history: its kind (entity: a baseline condition, a clinical
+    syndrome such as a disease, disorder or injury; a prior symptom, one that began before the
+    incident, long-standing or recent, a current one being a PatientCondition; a surgery, a home
+    medication, an allergy or substance use), whose it is (member: the patient, or a relative for
+    family history; "patient" when not given), and its name (value: the syndrome, symptom,
+    surgery, medication, allergen or substance, e.g. "penicillin", "heart attack"). member is
+    whose history it is, never who gave it: "his wife says he's diabetic" is the patient's. The
+    kinds have the same fields, so they share this class. The ENTITIES must match
+    medical_history.entities in prompts/_shared.yaml."""
 
-    ENTITIES: ClassVar[tuple[str, ...]] = ("condition", "surgery", "medication", "allergy", "substance_use")
+    ENTITIES: ClassVar[tuple[str, ...]] = ("baseline_condition", "prior_symptom", "surgery", "medication",
+                                           "allergy", "substance_use")
     MEMBERS: ClassVar[tuple[str, ...]] = ("patient", "mother", "father", "sibling", "child", "grandparent",
                                           "other_relative")
     # Other words for a member, taken as it.
@@ -637,6 +640,20 @@ class MedicalHistory:
         "brother": "sibling", "sister": "sibling", "son": "child", "daughter": "child",
         "grandmother": "grandparent", "grandfather": "grandparent", "grandma": "grandparent",
         "grandpa": "grandparent", "relative": "other_relative"}
+    # A substance use's value is "alcohol" for any drink and "tobacco" for any smoking, vaping or
+    # nicotine (a drug keeps the name said, "acid", "weed"): these names for one, once SUBSTANCE_QUALIFIERS are
+    # taken off ("beers", "alcohol dependence", "nicotine use"), are taken as it.
+    SUBSTANCE_NAMES: ClassVar[dict[str, str]] = {
+        **dict.fromkeys(("alcohol", "beer", "beers", "wine", "liquor", "whiskey", "whisky", "vodka", "rum",
+                         "gin", "tequila", "bourbon", "brandy", "scotch", "cognac", "champagne", "hennessy",
+                         "booze", "etoh", "ethanol", "drinking", "drink", "drinks", "mixed drink",
+                         "mixed drinks", "alcoholic beverages", "alcoholic drinks", "cocktails", "shots"),
+                        "alcohol"),
+        **dict.fromkeys(("tobacco", "cigarette", "cigarettes", "cigar", "cigars", "smoking", "smoker",
+                         "cigarette smoking", "nicotine", "vape", "vaping", "e-cigarette", "e-cigarettes",
+                         "chewing tobacco", "chew", "snuff"), "tobacco")}
+    SUBSTANCE_QUALIFIERS: ClassVar[frozenset[str]] = frozenset(
+        "use abuse dependence dependency habit heavy social occasional daily regular history".split())
 
     entity: str
     member: str = "patient"
@@ -651,6 +668,9 @@ class MedicalHistory:
         self.member = self.MEMBER_NAMES.get(member, member)
         if self.member not in self.MEMBERS:
             raise ValidationError(f"member {self.member!r} is not one of {', '.join(self.MEMBERS)}")
+        if self.entity == "substance_use":
+            name = " ".join(w for w in self.value.lower().split() if w not in self.SUBSTANCE_QUALIFIERS)
+            self.value = self.SUBSTANCE_NAMES.get(name, self.value)
         _check_quotes(self)
 
     @classmethod
@@ -807,14 +827,19 @@ class Medication:
     ACTIONS: ClassVar[dict[str, str]] = {"given": "bolus", "started": "infusion"}
     ROUTES: ClassVar[dict[str, tuple[str, ...]]] = ROUTES
     ENTITIES: ClassVar[tuple[str, ...]] = (
-        "atropine", "calcium_chloride", "calcium_gluconate", "cefazolin", "ceftriaxone",
-        "dexamethasone", "dimenhydrinate", "ephedrine", "epinephrine", "fentanyl", "hydromorphone",
-        "hypertonic_saline", "ipratropium_bromide", "ketamine", "levetiracetam", "lidocaine",
-        "lorazepam", "magnesium_sulfate", "mannitol", "metoclopramide", "midazolam", "morphine",
-        "naloxone", "norepinephrine", "normal_saline", "ondansetron", "phenylephrine",
-        "potassium_chloride", "propofol", "propranolol", "ringers_lactate", "rocuronium",
-        "salbutamol", "sodium_bicarbonate", "succinyl_choline", "tranexamic_acid",
-        "vasopressin",
+        "epinephrine", "atropine", "adenosine", "amiodarone", "diltiazem", "isoproterenol",
+        "metoprolol", "labetalol", "nitroglycerin", "furosemide", "norepinephrine", "phenylephrine",
+        "vasopressin", "acetylsalicylic_acid", "clopidogrel", "ticagrelor", "heparin", "enoxaparin",
+        "tenecteplase", "tranexamic_acid", "fibrinogen_concentrate",
+        "prothrombin_complex_concentrate", "vitamin_k", "fentanyl", "morphine", "ketamine",
+        "midazolam", "propofol", "haloperidol", "rocuronium", "succinylcholine", "lidocaine",
+        "bupivacaine_with_epinephrine", "salbutamol", "ipratropium", "glycopyrrolate", "naloxone",
+        "lipid_emulsion", "insulin", "dextrose_50", "octreotide", "calcium_chloride",
+        "calcium_gluconate", "magnesium_sulfate", "sodium_bicarbonate", "potassium_chloride",
+        "hypertonic_saline", "levetiracetam", "ondansetron", "dimenhydrinate", "metoclopramide",
+        "diphenhydramine", "loperamide", "dexamethasone", "methylprednisolone", "ceftriaxone",
+        "oxytocin", "misoprostol", "carboprost", "indomethacin", "normal_saline", "ringers_lactate",
+        "dextrose_5_in_water", "sterile_water",
     )
 
     action: str
@@ -910,9 +935,10 @@ def merge_medications(records: list[dict]) -> list[dict]:
 
         {"id", "type", "entity", "dose", "dose_unit", "rate", "rate_unit", "route",
          "status" ("given", "running" or "stopped"), "codes": {...},
-         "events": [{"segment", "action", "time", <what it set>}], "quotes": [...]}
+         "events": [{"segment", "action", "time", <what it set>, "quotes": [...]}]}
 
-    Fields never stated are None. An update to an id that doesn't exist is skipped.
+    Each event is one action, with its own quotes; its time is its earliest quote's. Fields
+    never stated are None. An update to an id that doesn't exist is skipped.
     """
     admins: dict[Any, dict[str, Any]] = {}
     for record in records:
@@ -921,14 +947,14 @@ def merge_medications(records: list[dict]) -> list[dict]:
             quotes = it.get("quotes") or []
             time = min((q["time"] for q in quotes if isinstance(q, dict) and q.get("time") is not None), default=None)
             stated = {f: it[f] for f in MedicationUpdate.DETAILS if it.get(f) is not None}
-            event = {"segment": record.get("segment"), "action": action, "time": time, **stated}
+            event = {"segment": record.get("segment"), "action": action, "time": time, **stated, "quotes": quotes}
             admin: Optional[dict[str, Any]]
             if action in Medication.ACTIONS:
                 admin = {"id": it.get("id"), "type": Medication.ACTIONS[action],
                          "entity": it.get("entity"), **{f: it.get(f) for f in MedicationUpdate.DETAILS},
                          "status": "given" if action == "given" else "running",
                          "codes": {k: it[k] for k in ("atc", "rxnorm") if k in it},
-                         "events": [], "quotes": []}
+                         "events": []}
                 admins[admin["id"]] = admin
             else:
                 admin = admins.get(it.get("ref"))
@@ -938,7 +964,6 @@ def merge_medications(records: list[dict]) -> list[dict]:
                 if action == "stopped":
                     admin["status"] = "stopped"
             admin["events"].append(event)
-            admin["quotes"].extend(quotes)
     return list(admins.values())
 
 

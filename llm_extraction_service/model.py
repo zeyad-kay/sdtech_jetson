@@ -251,9 +251,8 @@ class QwenExtractor(LLMModel):
         {<category>_entity_list}   one "- <entity>: <description>" line each, from the
                                    category's entities in _shared.yaml, which must be exactly
                                    the schema's (a mismatch is an error); for interventions,
-                                   whose entities are its categories, the not_an_intervention
-                                   line follows, from interventions.not_an_intervention; for
-                                   medications, the medications it accepts
+                                   its categories (the prompt itself adds not_an_intervention);
+                                   for medications, the medications it accepts
 
         {intervention_categories}  the intervention categories, comma-separated, underscores
                                    shown as spaces
@@ -290,11 +289,6 @@ class QwenExtractor(LLMModel):
                                  f"missing {sorted(set(entities) - set(described))}, "
                                  f"unknown {sorted(set(described) - set(entities))}")
             fragments[f"{c}_entity_list"] = "\n".join(f"- {e}: {described[e]}" for e in entities)
-        not_one = (shared.get("interventions") or {}).get(schema.Intervention.NOT_AN_INTERVENTION)
-        if "interventions_entity_list" not in fragments or not not_one:
-            raise ValueError("_shared.yaml interventions must have its entities (the categories) and a "
-                             f"{schema.Intervention.NOT_AN_INTERVENTION} definition")
-        fragments["interventions_entity_list"] += f"\n- {schema.Intervention.NOT_AN_INTERVENTION}: {not_one}"
         return fragments
 
     JSON_REPAIRS = 4  # stray closing brackets _parse_model_output drops from one reply

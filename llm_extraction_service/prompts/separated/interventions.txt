@@ -11,6 +11,7 @@ Most segments have no intervention: return {"extractions": []} for them.
 
 An intervention is {interventions_def}. Its entity is one of these categories; the last, not_an_intervention, is for anything that is not one of the procedures before it:
 {interventions_entity_list}
+- not_an_intervention: a medication, an infusion or a change to one, a vital sign reading, the patient's condition, a handover or summary, or anything else that is not one of the procedures above; these items are discarded
 
 For each intervention, report:
 - entity: {entity}
