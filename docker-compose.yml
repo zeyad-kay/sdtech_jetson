@@ -9,9 +9,6 @@ services:
     env_file:
       - path: .env
         required: true
-    # depends_on:
-    #   asr_service:
-    #     condition: service_healthy
     volumes:
       - type: bind
         source: ./sessions
@@ -47,22 +44,10 @@ services:
       - path: .env
         required: true
     environment:
-      # The MIG instance to run on, from the shell docker compose is run in (see run.sh).
-      CUDA_VISIBLE_DEVICES: ${MIG_1G}
+      CUDA_VISIBLE_DEVICES: ${ASR_GPU}
       # Torch's pip cuDNN (9.20) mixes with the host-injected one (9.21) and fails with
       # SUBLIBRARY_VERSION_MISMATCH; put the system copy first so only it is loaded.
       LD_LIBRARY_PATH: /usr/lib/aarch64-linux-gnu:/usr/local/cuda/compat/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
-    # healthcheck:
-      # Healthy while the service's heartbeat ($STATUS_DIR/asr_service.json) is fresh and it is idle or working.
-      # test:
-      #   - CMD
-      #   - python
-      #   - -c
-      #   - 'import json,time;s=json.load(open("/run/status/asr_service.json"));raise SystemExit(0 if s.get("state") in ("idle","working") and time.time()-s.get("updated",0)<15 else 1)'
-      # interval: 5s
-      # timeout: 3s
-      # retries: 5
-      # start_period: 10s
     volumes:
       - type: bind
         source: ./sessions
@@ -98,8 +83,7 @@ services:
       - path: .env
         required: true
     environment:
-      # The MIG instance to run on, from the shell docker compose is run in (see run.sh).
-      CUDA_VISIBLE_DEVICES: ${MIG_2G}
+      CUDA_VISIBLE_DEVICES: ${LLM_GPU}
       # Torch's pip cuDNN (9.20) mixes with the host-injected one (9.21) and fails with
       # SUBLIBRARY_VERSION_MISMATCH; put the system copy first so only it is loaded.
       LD_LIBRARY_PATH: /usr/lib/aarch64-linux-gnu:/usr/local/cuda/compat/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
@@ -133,13 +117,12 @@ services:
     build:
       context: .
       dockerfile: video_service/Dockerfile
-    # restart: unless-stopped
+    restart: unless-stopped
     env_file:
       - path: .env
         required: true
     environment:
-      # The MIG instance to run on, from the shell docker compose is run in (see run.sh).
-      CUDA_VISIBLE_DEVICES: ${MIG_1G}
+      CUDA_VISIBLE_DEVICES: ${VIDEO_GPU}
       # Torch's pip cuDNN (9.20) mixes with the host-injected one (9.21) and fails with
       # SUBLIBRARY_VERSION_MISMATCH; put the system copy first so only it is loaded.
       LD_LIBRARY_PATH: /usr/lib/aarch64-linux-gnu:/usr/local/cuda/compat/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
@@ -208,7 +191,7 @@ services:
     build:
       context: .
       dockerfile: dashboard/Dockerfile
-   # restart: unless-stopped
+    restart: unless-stopped
     env_file:
       - path: .env
         required: false
@@ -285,5 +268,14 @@ services:
       context: ./tests
       dockerfile: Dockerfile
     entrypoint: ["python3", "/tests/integration/server/main.py"]
+    # Host networking, like the server: its HTTP port.
+    network_mode: host
+
+  # End-to-end test: streams audio and video through the server to every service, like the phone
+  # app. No checks yet: look at sessions/<id>/. Needs the whole stack, and no real session in progress:
+  #   docker compose run --rm e2e_test
+  e2e_test:
+    <<: *service_test
+    entrypoint: ["python3", "/tests/integration/e2e/main.py"]
     # Host networking, like the server: its HTTP port.
     network_mode: host
