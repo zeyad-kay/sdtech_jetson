@@ -245,7 +245,8 @@ class WorkerService(ABC):
         self._shutdown_event.set()
 
     def run(self) -> None:
-        """Runs the service until shutdown()."""
+        """Runs the service until shutdown(). An error outside a session (e.g. in load_model()) is
+        logged and raised."""
         heartbeat = threading.Thread(target=self._heartbeat, name="heartbeat", daemon=True)
         heartbeat.start()
         try:
@@ -263,6 +264,10 @@ class WorkerService(ABC):
                 self._run_session(session_id)
                 self._set_state("idle")
                 self._log.info("waiting for a session")
+        except Exception:
+            # Uncaught, it would only reach stderr, not the log file.
+            self._log.exception("%s failed", self.name)
+            raise
         finally:
             self._shutdown_event.set()  # stops the heartbeat
             heartbeat.join(timeout=5)
