@@ -60,7 +60,7 @@ Settings, in `.env`:
 | `ASR_NUM_LOOKAHEAD_TOKENS` | `6` | higher is more accurate, with more latency |
 | `ASR_DIARIZE` | `true` | label speakers |
 | `ASR_DIARIZATION_MODE` | `low_latency` | `low_latency` (1.04 s), `very_low_latency` (0.64 s) or `ultra_low_latency` (0.32 s); lower is less accurate |
-| `ASR_SEGMENT_MIN_LENGTH` | `10` (`30` in `.env.example`) | seconds a segment holds before it can close at a speaker change |
+| `ASR_SEGMENT_MIN_LENGTH` | `30` (`10` in `.env.example`) | seconds a segment holds before it can close at a speaker change |
 | `ASR_SEGMENT_PAUSE` | `10` | seconds of silence that close a segment |
 | `ASR_POLL_INTERVAL` | `0.05` | seconds between checks for new audio |
 | `SAMPLING_RATE` | `16000` | rate of the PCM; shared with the server |
