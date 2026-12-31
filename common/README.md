@@ -6,6 +6,7 @@ The code every service shares. This README explains how a model service works an
 |---|---|
 | `service.py` | `WorkerService`, the base class of every model service, and `run_service()` |
 | `model.py` | `StreamingModel`, the interface of every model |
+| `timing.py` | `PredictTiming`, the timing of one `predict()`, for benchmarking |
 | `singleton.py` | `SingletonMeta`, a metaclass that makes a model load its weights only once |
 | `config.py` | reading settings from `.env` and the environment |
 | `io.py` | atomic writes, done markers, ffmpeg conversions |
@@ -116,6 +117,7 @@ class Config:
     status_path: Optional[str] = "/run/status/word_count_service.json"
     max_session_age: float = 24 * 3600
     abandon_timeout: float = 1800.0
+    benchmark_dir: Optional[str] = None
     poll_interval: float = 0.5
     log_level: str = "INFO"
     log_file: Optional[str] = None
@@ -150,6 +152,11 @@ class WordCounter(StreamingModel, metaclass=SingletonMeta):
     def stop(self) -> None:
         """Ends the session: release its state. May be called twice, or without start()."""
 ```
+
+With `BENCHMARK=true`, the base class times each `predict()` (see the main README's
+[Benchmarking](../README.md#benchmarking)). To time parts of it separately, wrap them in
+`with self.timed("name"):`, and record what the time depends on with `self.note(tokens=n)`. Both do
+nothing when not benchmarking.
 
 **`word_count_service/reader.py`.** A reader has two methods:
 
@@ -208,7 +215,7 @@ class WordCountService(WorkerService):
     def __init__(self, config: Config):
         super().__init__("word_count_service", config.sessions_dir, config.poll_interval, log,
                          status_path=config.status_path, max_session_age=config.max_session_age,
-                         abandon_timeout=config.abandon_timeout)
+                         abandon_timeout=config.abandon_timeout, benchmark_dir=config.benchmark_dir)
 
     def load_model(self) -> WordCounter:
         return WordCounter()  # run() keeps it as self._model

@@ -17,6 +17,8 @@ class Config:
     # Seconds without a new input or any change in a session's directory, while its input isn't
     # marked complete, before the service gives up on it.
     abandon_timeout: float = 1800.0
+    # Where the timing of each predict() is written (see WorkerService); None: not timed.
+    benchmark_dir: Optional[str] = None
     # The service's own directory (holds terminology/index) and its prompts directory
     # (separated/ for extraction, _shared.yaml for the fragments its prompts use).
     llm_dir: str = str(Path(__file__).resolve().parent)

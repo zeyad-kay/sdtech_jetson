@@ -17,6 +17,8 @@ class Config:
     # Seconds without a new input or any change in a session's directory, while its input isn't
     # marked complete, before the service gives up on it.
     abandon_timeout: float = 1800.0
+    # Where the timing of each predict() is written (see WorkerService); None: not timed.
+    benchmark_dir: Optional[str] = None
     sampling_rate: int = 16000
     # Transcription language passed to the model.
     language: str = "en-US"

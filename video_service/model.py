@@ -84,6 +84,7 @@ class Sam3(StreamingModel, metaclass=SingletonMeta):
         )
         self._pop_cached_frames(session, self._frame_idx - self._history)
         self._frame_idx += 1
+        self.note(objects=len(processed["object_ids"]))
         return {"object_ids": processed["object_ids"], "scores": processed["scores"], "boxes": processed["boxes"]}
 
     def stop(self) -> None:

@@ -344,6 +344,52 @@ def test_a_session_is_tried_once_per_run_even_if_it_is_left_unmarked(tmp_path: P
     assert marker(s1) is None
 
 
+def test_a_model_that_fails_to_load_is_logged_and_raised(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    service = FakeService(tmp_path, fail_in="load_model")
+    with pytest.raises(RuntimeError, match="load_model failed"):
+        service.run()
+    assert "fake failed" in caplog.text
+    assert "RuntimeError: load_model failed" in caplog.text  # the traceback, with the message
+
+
+def timings(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_with_a_benchmark_dir_each_predict_is_timed_to_the_sessions_file(tmp_path: Path) -> None:
+    sessions, out = tmp_path / "sessions", tmp_path / "logs" / "benchmarks"  # made with the first timing
+    for name in ("s1", "s2"):
+        make_session(sessions, name)
+    service = FakeService(sessions, {"s1": [1, None, 2, END], "s2": [3, END]}, benchmark_dir=out)
+    run_session(service, "s1")
+    run_session(service, "s2")
+    assert service.calls.args("save") == [(1, 10), (2, 20), (3, 30)]  # the outputs are the model's
+    s1 = timings(out / "fake-s1.jsonl")
+    assert [t["index"] for t in s1] == [0, 1]
+    assert all(set(t) == {"time", "index", "seconds"} and t["seconds"] >= 0 for t in s1)
+    assert [t["index"] for t in timings(out / "fake-s2.jsonl")] == [0]  # counted per session
+    assert service._model.timing is None  # only set during predict()
+
+
+def test_a_predict_that_raises_is_not_written_as_a_timing(tmp_path: Path) -> None:
+    s1 = make_session(tmp_path / "sessions", "s1")
+    service = FakeService(tmp_path / "sessions", {"s1": [1, END]}, fail_in="predict", benchmark_dir=tmp_path / "out")
+    run_session(service, "s1")
+    assert marker(s1) == {"status": "failed"}
+    assert not (tmp_path / "out").exists()
+    assert service._model.timing is None
+
+
+def test_a_timing_that_cannot_be_written_does_not_fail_the_session(tmp_path: Path,
+                                                                   caplog: pytest.LogCaptureFixture) -> None:
+    s1 = make_session(tmp_path / "sessions", "s1")
+    (tmp_path / "file").write_text("")
+    service = FakeService(tmp_path / "sessions", {"s1": [1, END]}, benchmark_dir=tmp_path / "file" / "benchmarks")
+    run_session(service, "s1")
+    assert marker(s1) == {"status": "ok"}
+    assert "could not write the timing" in caplog.text
+
+
 def test_shutdown_while_idle_returns_promptly(tmp_path: Path, run_service: RunService) -> None:
     service = FakeService(tmp_path, scan_interval=30.0)
     runner = run_service(service)

@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 import pytest
 
+from common.timing import PredictTiming
 from llm_extraction_service.model import QwenExtractor
 
 
@@ -117,3 +118,13 @@ def test_start_can_limit_the_categories(extractor: QwenExtractor) -> None:
 def test_start_rejects_unknown_categories(extractor: QwenExtractor) -> None:
     with pytest.raises(ValueError, match="unknown categories: nope"):
         extractor.start(categories=["nope"])
+
+
+def test_predict_times_each_category_prompted(extractor: QwenExtractor) -> None:
+    extractor._llm_call = Replies(extractor)  # type: ignore[method-assign]
+    extractor.start(categories=["medications", "vital_signs"])
+    timing = extractor.timing = PredictTiming()
+    extractor.predict(segment(4))
+    record = timing.record()
+    assert (record["segment"], record["words"]) == (4, 5)
+    assert set(record["parts"]) == {"medications", "vital_signs"}

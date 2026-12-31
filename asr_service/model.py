@@ -304,20 +304,27 @@ class Nemotron(StreamingModel, metaclass=SingletonMeta):
         if len(samples) > end - begin or (not final and len(samples) != end - begin):
             raise ValueError(f"chunk {self._chunks_idx} is {end - begin} samples, not {len(samples)}"
                              + (" (or fewer, with final)" if final else ""))
-        if final:
-            # Fed only if it reaches past the mel frames already decoded.
-            decoded = self._mel_frames(self._chunks_idx) * self._processor.feature_extractor.hop_length
-            if begin + len(samples) > decoded:
+        previous_end = self._audio_end
+        with self.timed("asr"):
+            if final:
+                # Fed only if it reaches past the mel frames already decoded.
+                decoded = self._mel_frames(self._chunks_idx) * self._processor.feature_extractor.hop_length
+                if begin + len(samples) > decoded:
+                    self._feed(samples, begin, end)
+                generate, self._generate = self._generate, None
+                if generate is not None:
+                    generate.end(timeout=self._end_timeout)
+            else:
                 self._feed(samples, begin, end)
-            generate, self._generate = self._generate, None
-            if generate is not None:
-                generate.end(timeout=self._end_timeout)
-        else:
-            self._feed(samples, begin, end)
+        # The audio it was fed for the first time: chunks overlap.
+        self.note(audio_seconds=round((self._audio_end - previous_end) / self.sampling_rate, 3), final=final)
         assert self._streamer is not None  # made by start()
         outputs = {"fragments": self._streamer.take(), "seconds": self._audio_end / self.sampling_rate}
         if self.diarize:
-            outputs["turns"] = self._diarize(samples, begin, final)
+            scored = self._diar_chunks
+            with self.timed("diarizer"):
+                outputs["turns"] = self._diarize(samples, begin, final)
+                self.note(chunks=self._diar_chunks - scored)
         return outputs
 
     def stop(self) -> None:

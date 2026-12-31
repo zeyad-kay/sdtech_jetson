@@ -5,6 +5,7 @@ from typing import Any, Optional, cast
 
 import pytest
 
+from common.timing import PredictTiming
 from video_service.model import Sam3
 
 HISTORY = 3
@@ -130,3 +131,10 @@ def test_predict_needs_start(sam3: Sam3) -> None:
     sam3.stop()  # twice is fine
     with pytest.raises(RuntimeError):
         sam3.predict({"frame": 0})
+
+
+def test_predict_notes_the_objects_tracked_with_its_timing(sam3: Sam3) -> None:
+    sam3.start()
+    timing = sam3.timing = PredictTiming()
+    sam3.predict({"frame": 0})
+    assert timing.record()["objects"] == 1

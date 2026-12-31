@@ -9,6 +9,7 @@ import numpy as np
 
 from asr_fakes import FakeProcessor, FakeRNNT, FakeTokenizer, chunk, samples
 from asr_service.model import Nemotron, _TokenTimedStreamer
+from common.timing import PredictTiming
 
 
 def test_token_timed_streamer_stamps_tokens_with_the_decoders_frame() -> None:
@@ -112,3 +113,17 @@ def test_diarized_nemotron_stamps_fragments_with_their_tokens_frames() -> None:
     assert model.predict(chunk(model, 0))["fragments"] == [(" w1", 0.0)]
     assert model.predict(chunk(model, 1))["fragments"] == [(" w2", 0.0)]
     model.stop()
+
+
+def test_predict_times_the_asr_and_the_diarizer() -> None:
+    model = make_diarized([speakers(0, 0)] * 5)
+    model.start()
+    records = []
+    for inputs in [chunk(model, 0), chunk(model, 1), samples(40, 65, final=True)]:
+        model.timing = PredictTiming()
+        model.predict(inputs)
+        records.append(model.timing.record())
+    # the new audio of each: samples 0 to 24, to 59, to 64
+    assert [(r["audio_seconds"], r["final"]) for r in records] == [(2.5, False), (3.5, False), (0.5, True)]
+    assert all(set(r["parts"]) == {"asr", "diarizer"} for r in records)
+    assert [r["parts"]["diarizer"]["chunks"] for r in records] == [0, 2, 2]  # [35, 65), then the rest

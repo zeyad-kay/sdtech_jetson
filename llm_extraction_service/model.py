@@ -241,7 +241,9 @@ class QwenExtractor(LLMModel):
             **inputs, max_new_tokens=self._max_new_tokens, do_sample=False,
             temperature=None, top_p=None, repetition_penalty=1.1,
         )
-        return tok.decode(out[0][inputs.input_ids.shape[1]:], skip_special_tokens=True)
+        input_tokens = inputs.input_ids.shape[1]
+        self.note(input_tokens=input_tokens, output_tokens=out.shape[1] - input_tokens)
+        return tok.decode(out[0][input_tokens:], skip_special_tokens=True)
 
     @classmethod
     def _prompt_fragments(cls, shared: dict) -> dict[str, str]:
@@ -391,6 +393,7 @@ class QwenExtractor(LLMModel):
         once (schema.merge_medical_history).
         """
         self._extractions = self._predict(segment, self._extractions)
+        self.note(segment=segment.get("segment_id"), words=len(segment.get("text") or []))
         return {"segment": segment.get("segment_id"), "start": segment.get("start"),
                 "end": segment.get("end"), **copy.deepcopy(self._extractions),
                 "medication_administrations": schema.merge_medications(self._extractions["medications"]),
@@ -417,10 +420,12 @@ class QwenExtractor(LLMModel):
         time_of = self._quote_timer(words)
         new = {c: list(records) for c, records in previous_extractions.items()}
         for c in self._extracting:
-            obj = self._parse_model_output(self._llm_call([
-                {"role": "system", "content": self._prompts[c]},
-                {"role": "user", "content": self._user_message(transcript, previous_extractions[c], c)},
-            ]))
+            with self.timed(c):
+                reply = self._llm_call([
+                    {"role": "system", "content": self._prompts[c]},
+                    {"role": "user", "content": self._user_message(transcript, previous_extractions[c], c)},
+                ])
+            obj = self._parse_model_output(reply)
             items = obj.get("extractions") if obj is not None else None
             if isinstance(items, dict):  # one item given as an object rather than a list
                 items = [items]

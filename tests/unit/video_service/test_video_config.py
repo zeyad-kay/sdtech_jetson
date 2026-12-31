@@ -17,3 +17,9 @@ def test_without_status_dir_a_model_service_keeps_its_default_heartbeat(tmp_path
                                                                         no_shared_env: None) -> None:
     config = Config.load(tmp_path / "missing.env")
     assert config.status_path == "/run/status/video_service.json"
+
+
+def test_benchmark_times_predictions_to_the_logs_dir(env_file: Path) -> None:
+    assert Config.load(env_file).benchmark_dir is None
+    env_file.write_text(env_file.read_text() + "BENCHMARK=true\n")
+    assert Config.load(env_file).benchmark_dir == "/data/logs/benchmarks"

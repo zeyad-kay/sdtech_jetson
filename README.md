@@ -97,6 +97,7 @@ service's `config.py`. These settings are shared; each service's own are in its 
 | `STATUS_DIR` | `/run/status` | the model services' heartbeats (`<service>.json`), which the server reads, inside the containers (`./run` on the host) |
 | `SESSION_MAX_AGE` | `86400` | the model services pick up sessions created at most this many seconds ago |
 | `SESSION_ABANDON_TIMEOUT` | `1800` | a model service gives up on a session whose input isn't marked complete once nothing in the session's directory has changed for this many seconds, and marks its output `abandoned` |
+| `BENCHMARK` | `false` | time each prediction of the model services (see [Benchmarking](#benchmarking)) |
 
 After changing `.env`, recreate the services that use the setting: `sudo ./start.sh <service> ...`
 for the model services, `docker compose up -d <service>` for the others.
@@ -378,6 +379,29 @@ segment of the default audio ends at 37 s). The test talks to Docker through its
 `docker-compose.yml` mounts into the test containers (`tests/integration/docker_api.py`).
 `server_test` does the same to the server on every run, unless given `--no-restart`.
 
+## Benchmarking
+
+With `BENCHMARK=true` in `.env`, the model services time every `model.predict()` and add a JSON line
+for each to `logs/benchmarks/<service>-<session>.jsonl`. Recreate the services with `start.sh` after
+changing it. Only `predict()` is timed: not waiting for input, decoding video or writing results.
+
+```json
+{"time": 1766500000.1, "index": 3, "seconds": 0.2, "audio_seconds": 0.56, "final": false, "parts": {"asr": {"seconds": 0.15}, "diarizer": {"seconds": 0.05, "chunks": 1}}}
+```
+
+(The numbers are made up.) `index` counts a session's predictions from 0, and starts again if the
+session is resumed. The rest depends on the service:
+
+| Service | One prediction | Noted with it | `parts` |
+|---|---|---|---|
+| `asr_service` | an audio chunk | `audio_seconds` (new audio in it), `final` (the last one, which also ends the decoding) | `asr`; `diarizer`, with the `chunks` it scored (can be 0) |
+| `llm_extraction_service` | a transcript segment | `segment`, `words` | one per category, with `input_tokens` and `output_tokens` |
+| `video_service` | a frame | `objects` tracked | none |
+
+To time a service on its own, start only that one and run its integration test; `e2e_test` times them
+sharing the GPU. The first predictions after a service starts are slower (warm-up): leave them out.
+Timing waits for the GPU to finish at the end of each part, so turn it off when not benchmarking.
+
 ## Troubleshooting
 
 | Problem | Cause and fix |
@@ -412,7 +436,7 @@ common/                   shared WorkerService, StreamingModel, config, logging,
 start.sh                  starts the services named, on the whole GPU or on MIG instances
 tests/                    unit tests (unit/), integration tests (integration/: one per service, and the server's reference client), their Dockerfile
 sessions/                 one directory per session (created at runtime)
-logs/                     one log file per service, and the test runs' logs (tests/)
+logs/                     one log file per service, the test runs' logs (tests/) and prediction timings (benchmarks/)
 run/                      the model services' heartbeats
 hf_cache/                 the Hugging Face cache the model services share (weights downloaded once)
 dashboard_data/           what the dashboard keeps of the pushed sessions

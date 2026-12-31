@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 from common.io import done_marker, write_done, write_json
+from common.timing import PredictTiming
 
 
 class SessionDrained(Exception):
@@ -90,11 +91,18 @@ class WorkerService(ABC):
     If status_path is set, the service writes its heartbeat there every heartbeat_interval
     seconds: {"service", "pid", "state" ("loading", "idle", "working" or "stopped"),
     "session", "updated" (Unix time)}. The server reads it to tell which services are up.
+
+    If benchmark_dir is set, each predict() is timed, and a JSON line with its timing added to
+    <benchmark_dir>/<service>-<session>.jsonl: {"time" (Unix time it ended), "index" (from 0 for
+    the first in the session; from 0 again if the session is resumed), "seconds", what the model
+    noted about it, "parts": {part: {"seconds", ...}}} (see StreamingModel.timed). Only predict()
+    is timed: not the reader, save(), or waiting for input. A predict() that raises isn't written.
     """
 
     def __init__(self, name: str, sessions_dir: Union[str, Path], poll_interval: float, log: logging.Logger,
                  status_path: Optional[Union[str, Path]] = None, max_session_age: float = 24 * 3600,
-                 abandon_timeout: float = 1800.0, scan_interval: float = 1.0, heartbeat_interval: float = 5.0):
+                 abandon_timeout: float = 1800.0, scan_interval: float = 1.0, heartbeat_interval: float = 5.0,
+                 benchmark_dir: Optional[Union[str, Path]] = None):
         self.name = name
         self._sessions_dir = Path(sessions_dir)
         self._poll_interval = poll_interval
@@ -104,6 +112,7 @@ class WorkerService(ABC):
         self._abandon_timeout = abandon_timeout
         self._scan_interval = scan_interval  # seconds between looks for a pending session
         self._heartbeat_interval = heartbeat_interval
+        self._benchmark_dir = Path(benchmark_dir) if benchmark_dir else None
         self._shutdown_event = threading.Event()
         self._model: Any = None  # load_model()'s, once run() has loaded it
         self._attempted: set[str] = set()  # sessions this run has worked on: never retried
@@ -116,6 +125,7 @@ class WorkerService(ABC):
         self._session_failed = False  # whether a step of the current session raised
         self._input_finished = False  # whether the input will give no more (finished, or given up on)
         self._input_abandoned = False  # whether the service gave up waiting for the input
+        self._num_predictions = 0  # timed in the current session
         self._last_activity = 0.0  # the last new input, or change in the session's directory, seen (Unix time)
 
     # --- the steps each service implements -------------------------------------------
@@ -176,11 +186,34 @@ class WorkerService(ABC):
         return inputs
 
     def predict(self, inputs: dict) -> Any:
-        """Runs the model on one input from poll() and returns its outputs: model.predict(inputs).
+        """Runs the model on one input from poll() and returns its outputs: model.predict(inputs),
+        timed if benchmark_dir is set.
 
         Override it only when a service needs more than its model's predict().
         """
-        return self._model.predict(inputs)
+        if self._benchmark_dir is None:
+            return self._model.predict(inputs)
+        timing = self._model.timing = PredictTiming()
+        try:
+            with timing.measure():
+                outputs = self._model.predict(inputs)
+        finally:
+            self._model.timing = None
+        self._write_timing(timing)
+        return outputs
+
+    def _write_timing(self, timing: PredictTiming) -> None:
+        """Adds the timing of a predict() to the session's file in benchmark_dir. Failing to is only logged."""
+        assert self._benchmark_dir is not None and self._current_dir is not None  # only when benchmarking a session
+        path = self._benchmark_dir / f"{self.name}-{self._current_dir.name}.jsonl"
+        line = json.dumps({"time": round(time.time(), 3), "index": self._num_predictions, **timing.record()})
+        self._num_predictions += 1
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError as exc:
+            self._log.warning("could not write the timing to %s: %s", path, exc)
 
     @abstractmethod
     def save(self, inputs: dict, outputs: Any) -> None:
@@ -311,6 +344,7 @@ class WorkerService(ABC):
         self._session_failed = False
         self._input_finished = False
         self._input_abandoned = False
+        self._num_predictions = 0
         self._last_activity = time.time()
         return self._current_dir
 

@@ -1,4 +1,7 @@
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, ContextManager, Optional
+
+from common.timing import PredictTiming
 
 
 class StreamingModel:
@@ -15,7 +18,22 @@ class StreamingModel:
     This is a plain class rather than an ABC so a model hierarchy can use SingletonMeta as
     its metaclass (SingletonMeta scopes to the topmost class that uses it, so this base
     doesn't change that scope). predict() raises NotImplementedError until overridden.
+
+    When benchmarking, the service times each predict() and sets timing for the length of the
+    call. A predict() with parts worth telling apart marks them with timed(), and note()s what
+    its time depends on (tokens, objects, ...); both do nothing otherwise.
     """
+
+    timing: Optional[PredictTiming] = None  # the current predict()'s, set by WorkerService
+
+    def timed(self, part: str) -> ContextManager[None]:
+        """with self.timed("asr"): times the block as that part of predict(), when benchmarking."""
+        return nullcontext() if self.timing is None else self.timing.part(part)
+
+    def note(self, **values: Any) -> None:
+        """Keeps values with the timing of the current part, or of predict() outside of one, when benchmarking."""
+        if self.timing is not None:
+            self.timing.note(**values)
 
     def start(self) -> None:
         """Begins a session: resets the state predict() keeps between inputs."""

@@ -46,7 +46,7 @@ class VideoService(WorkerService):
     def __init__(self, config: Config):
         super().__init__("video_service", config.sessions_dir, config.poll_interval, log,
                          status_path=config.status_path, max_session_age=config.max_session_age,
-                         abandon_timeout=config.abandon_timeout)
+                         abandon_timeout=config.abandon_timeout, benchmark_dir=config.benchmark_dir)
         self.config = config
         # The current session's state, set by resume(), open_reader() and setup().
         self._frames: Optional[FrameReader] = None

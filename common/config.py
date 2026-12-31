@@ -79,11 +79,14 @@ def status_path(status_dir: str, service: str) -> str:
 
 def service_settings(get: Callable[[str, Callable[[str], Any], Any], Any], service: str, defaults: Any) -> dict[str, Any]:
     """Settings every model service shares: status_path (its heartbeat, in STATUS_DIR; unset
-    keeps the default), max_session_age (SESSION_MAX_AGE, seconds) and abandon_timeout
-    (SESSION_ABANDON_TIMEOUT, seconds)."""
+    keeps the default), max_session_age (SESSION_MAX_AGE, seconds), abandon_timeout
+    (SESSION_ABANDON_TIMEOUT, seconds) and benchmark_dir (<LOGS_DIR>/benchmarks, LOGS_DIR being
+    /logs if unset, with BENCHMARK; else the default)."""
     status_dir = get("STATUS_DIR", str, None)
+    benchmark_dir = os.path.join(get("LOGS_DIR", str, "/logs"), "benchmarks")
     return {
         "status_path": status_path(status_dir, service) if status_dir else defaults.status_path,
         "max_session_age": get("SESSION_MAX_AGE", float, defaults.max_session_age),
         "abandon_timeout": get("SESSION_ABANDON_TIMEOUT", float, defaults.abandon_timeout),
+        "benchmark_dir": benchmark_dir if get("BENCHMARK", parse_bool, False) else defaults.benchmark_dir,
     }

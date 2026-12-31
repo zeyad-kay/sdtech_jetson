@@ -51,7 +51,7 @@ def make_session(sessions_dir: Union[str, Path], name: str, services: Optional[I
 # The settings every process (the model services, the server, the dashboard) reads from the shared
 # .env (common/config.py).
 SHARED_SETTINGS = ("SESSIONS_DIR", "LOGS_DIR", "STATUS_DIR", "LOG_LEVEL", "SESSION_MAX_AGE",
-                   "SESSION_ABANDON_TIMEOUT")
+                   "SESSION_ABANDON_TIMEOUT", "BENCHMARK")
 
 
 @pytest.fixture
